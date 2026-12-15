@@ -1,0 +1,42 @@
+
+<?xml version="1.0" encoding="UTF-8"?>
+<OfficeApp
+    xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:type="TaskPaneApp">
+
+    <Id>c7b12a86-4f93-48d2-a651-9e03bc728f14</Id>
+
+    <Version>1.0.0.0</Version>
+
+    <ProviderName>Project C</ProviderName>
+
+    <DefaultLocale>en-US</DefaultLocale>
+
+    <DisplayName DefaultValue="Project C"/>
+
+    <Description DefaultValue="Hotel Groups and Events Management System"/>
+
+    <SupportUrl DefaultValue="https://liixi00.github.io/project-c/"/>
+
+    <AppDomains>
+        <AppDomain>https://liixi00.github.io</AppDomain>
+    </AppDomains>
+
+    <Hosts>
+        <Host Name="Workbook"/>
+    </Hosts>
+
+    <Requirements>
+        <Sets DefaultMinVersion="1.1">
+            <Set Name="ExcelApi" MinVersion="1.1"/>
+        </Sets>
+    </Requirements>
+
+    <DefaultSettings>
+        <SourceLocation DefaultValue="https://liixi00.github.io/project-c/index.html"/>
+    </DefaultSettings>
+
+    <Permissions>ReadWriteDocument</Permissions>
+
+</OfficeApp>
