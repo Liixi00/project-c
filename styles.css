@@ -1,0 +1,122 @@
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    font-family: "Segoe UI", Arial, sans-serif;
+    background-color: #F4F6F9;
+    color: #17324D;
+    font-size: 14px;
+}
+
+header {
+    background-color: #17324D;
+    color: #FFFFFF;
+    padding: 24px 18px;
+}
+
+header h1 {
+    margin: 0 0 6px;
+    font-size: 28px;
+    letter-spacing: 2px;
+}
+
+header p {
+    margin: 0 0 10px;
+    font-size: 14px;
+    color: #D0DFED;
+}
+
+header span {
+    font-size: 11px;
+    color: #B5C9DC;
+}
+
+main {
+    padding: 18px;
+}
+
+h2 {
+    margin: 0 0 15px;
+    font-size: 11px;
+    letter-spacing: 1.5px;
+    color: #64748B;
+}
+
+button {
+    display: block;
+    width: 100%;
+    padding: 14px 12px;
+    margin-bottom: 10px;
+    border: 1px solid #D5DDE5;
+    border-radius: 6px;
+    background-color: #FFFFFF;
+    color: #17324D;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.15s;
+}
+
+button:hover:not(:disabled) {
+    background-color: #E8EFF6;
+    border-color: #17324D;
+}
+
+button:disabled {
+    background-color: #EDF0F4;
+    color: #94A3B8;
+    cursor: not-allowed;
+}
+
+#testConnection {
+    background-color: #17324D;
+    color: #FFFFFF;
+    border: none;
+    text-align: center;
+}
+
+#testConnection:hover:not(:disabled) {
+    background-color: #254B70;
+}
+
+hr {
+    border: none;
+    border-top: 1px solid #D5DDE5;
+    margin: 22px 0;
+}
+
+#status {
+    margin-top: 15px;
+    padding: 12px;
+    background-color: #FFFFFF;
+    border: 1px solid #D5DDE5;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+#status.success {
+    color: #166534;
+    background-color: #F0FDF4;
+    border-color: #BBF7D0;
+}
+
+#status.error {
+    color: #B91C1C;
+    background-color: #FEF2F2;
+    border-color: #FECACA;
+}
+
+footer {
+    padding: 18px;
+    text-align: center;
+    font-size: 10px;
+    color: #64748B;
+}
