@@ -1,7 +1,8 @@
+
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.3.2
+   Version 0.3.3
    ========================================================= */
 
 
@@ -56,7 +57,8 @@ Office.onReady((info) => {
         typeof startProjectCAccommodationEvents === "function" &&
         typeof stopProjectCAccommodationEvents === "function" &&
         typeof pcVerifyAccommodationWriteContext === "function" &&
-        typeof handleProjectCAccommodationChange === "function";
+        typeof handleProjectCAccommodationChange === "function" &&
+        typeof pcProcessAccommodationQueue === "function";
 
 
     document.getElementById("testConnection")
@@ -122,12 +124,21 @@ Office.onReady((info) => {
     }
 
     setStatus(
+
         "Project C initialized.\n\n" +
-        "Development version 0.3.2\n\n" +
+
+        "Development version 0.3.3\n\n" +
+
         "Workspace navigation is available.\n" +
+
         "Accommodation configuration reader is ready.\n" +
-        "Accommodation module is ready.\n\n" +
+
+        "Accommodation module is ready.\n" +
+
+        "Sequential event processing is ready.\n\n" +
+
         "Accommodation monitoring: OFF",
+
         "success"
     );
 });
@@ -139,9 +150,14 @@ Office.onReady((info) => {
 
 function updateButtonStates() {
 
+    const eventProcessing =
+        PC_APP_STATE.accommodationAvailable &&
+        PC_ACCOMMODATION_STATE.eventProcessing;
+
     const available =
         PC_APP_STATE.excelReady &&
-        !PC_APP_STATE.busy;
+        !PC_APP_STATE.busy &&
+        !eventProcessing;
 
     const workspaceAvailable =
         available &&
@@ -277,6 +293,12 @@ function endOperation() {
     PC_APP_STATE.busy = false;
 
     updateButtonStates();
+
+    // Resume events received during a task pane operation.
+    if (PC_APP_STATE.accommodationAvailable) {
+
+        void pcProcessAccommodationQueue();
+    }
 }
 
 
@@ -646,27 +668,60 @@ async function startAccommodationMonitoring() {
 
         await startProjectCAccommodationEvents();
 
+        const state = PC_ACCOMMODATION_STATE;
+
         setStatus(
+
             "ACCOMMODATION MONITORING STARTED\n\n" +
+
             "Workbook safety verification: PASSED\n\n" +
+
             "Monitoring accommodation input fields:\n" +
+
             "- Room type\n" +
+
             "- Bed configuration\n" +
+
             "- Occupancy\n\n" +
+
             "Accommodation monitoring: ON\n\n" +
-            "Events detected: 0\n\n" +
+
+            "Event processing: SEQUENTIAL\n\n" +
+
+            "Events received: " +
+            state.eventsReceived + "\n" +
+
+            "Events detected: " +
+            state.eventsDetected + "\n" +
+
+            "Unrelated events ignored: " +
+            state.eventsIgnored + "\n" +
+
+            "Pending events: " +
+            state.eventQueue.length + "\n" +
+
+            "Processing errors: " +
+            state.processingErrors + "\n\n" +
+
             "Monitoring mode only.\n" +
+
             "No automatic cell modifications.",
+
             "success"
         );
 
     } catch (error) {
 
         setStatus(
+
             "ACCOMMODATION MONITORING FAILED\n\n" +
+
             error.message +
+
             "\n\nMonitoring could not be started." +
+
             "\nNo automatic cell modifications.",
+
             "error"
         );
 
@@ -692,7 +747,8 @@ async function stopAccommodationMonitoring() {
     }
 
     if (!beginOperation(
-        "Stopping accommodation monitoring..."
+        "Stopping accommodation monitoring...\n\n" +
+        "Completing pending event processing."
     )) {
 
         return;
@@ -702,22 +758,58 @@ async function stopAccommodationMonitoring() {
 
         await stopProjectCAccommodationEvents();
 
+        const state = PC_ACCOMMODATION_STATE;
+
+        const errorReport =
+            state.processingErrors > 0
+
+                ? "\n\nLast processing error:\n" +
+                  state.lastError
+
+                : "";
+
         setStatus(
+
             "ACCOMMODATION MONITORING STOPPED\n\n" +
+
             "Accommodation monitoring: OFF\n\n" +
+
+            "Total events received: " +
+            state.eventsReceived + "\n" +
+
             "Total events detected: " +
-            PC_ACCOMMODATION_STATE.eventsDetected +
+            state.eventsDetected + "\n" +
+
+            "Unrelated events ignored: " +
+            state.eventsIgnored + "\n" +
+
+            "Pending events: " +
+            state.eventQueue.length + "\n" +
+
+            "Processing errors: " +
+            state.processingErrors +
+
+            errorReport +
+
             "\n\nNo automatic cell modifications.",
-            "success"
+
+            state.processingErrors > 0
+                ? "error"
+                : "success"
         );
 
     } catch (error) {
 
         setStatus(
+
             "STOP MONITORING FAILED\n\n" +
+
             error.message +
+
             "\n\nMonitoring may still be active." +
+
             "\nPlease retry.",
+
             "error"
         );
 
