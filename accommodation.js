@@ -2,8 +2,18 @@
 /* =========================================================
    PROJECT C
    Accommodation Module
-   Version 0.3.3
+   Version 0.3.4
    ========================================================= */
+
+const PC_ACCOMMODATION_RETRY = {
+
+    initialDelay: 300,
+
+    retryDelays: [500, 1000, 2000],
+
+    maxRetries: 10
+};
+
 
 const PC_ACCOMMODATION_STATE = {
 
@@ -22,6 +32,12 @@ const PC_ACCOMMODATION_STATE = {
     eventsIgnored: 0,
 
     processingErrors: 0,
+
+    temporaryConflicts: 0,
+
+    retryAttempts: 0,
+
+    recoveredEvents: 0,
 
     lastError: "",
 
@@ -133,9 +149,124 @@ function pcResetAccommodationSession() {
 
     state.processingErrors = 0;
 
+    state.temporaryConflicts = 0;
+
+    state.retryAttempts = 0;
+
+    state.recoveredEvents = 0;
+
     state.lastError = "";
 
     state.lastReconciledRows = [];
+}
+
+
+/* =========================================================
+   RETRY HELPERS
+   ========================================================= */
+
+function pcAccommodationDelay(milliseconds) {
+
+    return new Promise(resolve => {
+
+        setTimeout(resolve, milliseconds);
+    });
+}
+
+
+function pcIsTemporaryAccommodationError(error) {
+
+    const code = String(
+        error?.code || ""
+    ).toLowerCase();
+
+    const message = String(
+        error?.message || error || ""
+    ).toLowerCase();
+
+    return (
+
+        code === "invalidoperationincelleditmode" ||
+
+        message.includes("cell-editing mode") ||
+
+        message.includes("cell editing mode") ||
+
+        message.includes("cell edit mode")
+    );
+}
+
+
+function pcAccommodationRetryDelay(retryNumber) {
+
+    const delays =
+        PC_ACCOMMODATION_RETRY.retryDelays;
+
+    const index = Math.min(
+        retryNumber - 1,
+        delays.length - 1
+    );
+
+    return delays[index];
+}
+
+
+/* =========================================================
+   MONITORING DIAGNOSTICS
+   ========================================================= */
+
+function pcFormatAccommodationCounters(
+    finalReport = false
+) {
+
+    const state = PC_ACCOMMODATION_STATE;
+
+    const prefix = finalReport ? "Total " : "";
+
+    return (
+
+        prefix + "Events received: " +
+        state.eventsReceived + "\n" +
+
+        prefix + "Events detected: " +
+        state.eventsDetected + "\n" +
+
+        "Unrelated events ignored: " +
+        state.eventsIgnored + "\n" +
+
+        "Pending events: " +
+        state.eventQueue.length + "\n" +
+
+        "Processing errors: " +
+        state.processingErrors + "\n\n" +
+
+        "Temporary conflicts: " +
+        state.temporaryConflicts + "\n" +
+
+        "Retry attempts: " +
+        state.retryAttempts + "\n" +
+
+        "Recovered events: " +
+        state.recoveredEvents
+    );
+}
+
+
+function pcFormatAccommodationLastError() {
+
+    const state = PC_ACCOMMODATION_STATE;
+
+    if (state.processingErrors === 0) {
+
+        return "";
+    }
+
+    return (
+
+        "\n\nLast processing error:\n" +
+
+        state.lastError
+    );
 }
 
 
@@ -222,7 +353,6 @@ async function stopProjectCAccommodationEvents() {
 
     state.eventRegistration = null;
 
-    // Process events received before registration removal.
     await pcProcessAccommodationQueue(true);
 }
 
@@ -247,12 +377,15 @@ function handleProjectCAccommodationChange(event) {
 
     state.eventsReceived++;
 
-    // Store plain event data, not Office.js proxy objects.
     state.eventQueue.push({
 
         address: event.address,
 
-        changeType: event.changeType
+        changeType: event.changeType,
+
+        sequence: state.eventsReceived,
+
+        retries: 0
     });
 
     void pcProcessAccommodationQueue();
@@ -293,38 +426,148 @@ async function pcProcessAccommodationQueue(
 
     try {
 
+        await pcAccommodationDelay(
+            PC_ACCOMMODATION_RETRY.initialDelay
+        );
+
         while (state.eventQueue.length > 0) {
 
-            const event = state.eventQueue.shift();
+            // Keep the current event in the queue
+            // until processing succeeds or fails permanently.
+
+            const event = state.eventQueue[0];
+
+            let result;
 
             try {
 
-                await pcProcessAccommodationEvent(event);
+                result =
+                    await pcReadAccommodationEvent(event);
 
             } catch (error) {
+
+                const temporary =
+                    pcIsTemporaryAccommodationError(error);
+
+                if (temporary) {
+
+                    state.temporaryConflicts++;
+                }
+
+                if (
+                    temporary &&
+                    event.retries <
+                        PC_ACCOMMODATION_RETRY.maxRetries
+                ) {
+
+                    event.retries++;
+
+                    const delay =
+                        pcAccommodationRetryDelay(
+                            event.retries
+                        );
+
+                    setStatus(
+
+                        "ACCOMMODATION PROCESSING DEFERRED\n\n" +
+
+                        "Excel is currently in cell-editing mode.\n\n" +
+
+                        "You may finish entering your values normally.\n\n" +
+
+                        "Changed address: " +
+                        event.address + "\n\n" +
+
+                        "Event sequence: " +
+                        event.sequence + "\n\n" +
+
+                        "Scheduled retry: " +
+                        event.retries + " / " +
+                        PC_ACCOMMODATION_RETRY.maxRetries +
+
+                        "\n\n" +
+
+                        pcFormatAccommodationCounters() +
+
+                        pcFormatAccommodationLastError() +
+
+                        "\n\nNo automatic cell modifications.",
+
+                        state.processingErrors > 0
+                            ? "error"
+                            : ""
+                    );
+
+                    await pcAccommodationDelay(delay);
+
+                    state.retryAttempts++;
+
+                    continue;
+                }
+
+                // Permanent error or retry limit reached.
+
+                state.eventQueue.shift();
 
                 state.processingErrors++;
 
                 state.lastError =
-                    error.message || String(error);
+
+                    "Event " + event.sequence +
+
+                    " (" + event.address + "): " +
+
+                    (error.message || String(error)) +
+
+                    (
+                        temporary
+
+                            ? "\nRetry limit reached."
+
+                            : ""
+                    );
 
                 setStatus(
 
                     "ACCOMMODATION EVENT ERROR\n\n" +
 
-                    "Changed address: " +
-                    event.address + "\n\n" +
+                    pcFormatAccommodationCounters() +
 
-                    state.lastError + "\n\n" +
+                    pcFormatAccommodationLastError() +
 
-                    "Processing errors: " +
-                    state.processingErrors + "\n\n" +
-
-                    "No automatic cell modifications.",
+                    "\n\nNo automatic cell modifications.",
 
                     "error"
                 );
+
+                continue;
             }
+
+            // Successful processing.
+
+            state.eventQueue.shift();
+
+            if (event.retries > 0) {
+
+                state.recoveredEvents++;
+            }
+
+            if (!result) {
+
+                state.eventsIgnored++;
+
+                continue;
+            }
+
+            state.eventsDetected++;
+
+            state.lastReconciledRows =
+                result.reconciledRows;
+
+            pcReportAccommodationEvent(
+                event,
+                result
+            );
         }
 
     } finally {
@@ -337,14 +580,12 @@ async function pcProcessAccommodationQueue(
 
 
 /* =========================================================
-   PROCESS INDIVIDUAL WORKSHEET EVENT
+   READ AND RECONCILE WORKSHEET EVENT
    ========================================================= */
 
-async function pcProcessAccommodationEvent(event) {
+async function pcReadAccommodationEvent(event) {
 
-    const state = PC_ACCOMMODATION_STATE;
-
-    const result = await Excel.run(async (context) => {
+    return await Excel.run(async (context) => {
 
         const verified =
             await pcVerifyAccommodationWriteContext(
@@ -422,9 +663,6 @@ async function pcProcessAccommodationEvent(event) {
             }
         }
 
-        // Read the latest worksheet values.
-        // Do not rely on historical event values.
-
         for (const range of fieldRanges) {
 
             range.load(
@@ -483,18 +721,16 @@ async function pcProcessAccommodationEvent(event) {
             reconciledRows
         };
     });
+}
 
-    if (!result) {
 
-        state.eventsIgnored++;
+/* =========================================================
+   EVENT REPORT
+   ========================================================= */
 
-        return;
-    }
+function pcReportAccommodationEvent(event, result) {
 
-    state.eventsDetected++;
-
-    state.lastReconciledRows =
-        result.reconciledRows;
+    const state = PC_ACCOMMODATION_STATE;
 
     const rowReport =
         result.reconciledRows.map(row => {
@@ -521,14 +757,6 @@ async function pcProcessAccommodationEvent(event) {
 
         }).join("\n\n");
 
-    const errorReport =
-        state.processingErrors > 0
-
-            ? "\n\nLast processing error:\n" +
-              state.lastError
-
-            : "";
-
     setStatus(
 
         "ACCOMMODATION CHANGE DETECTED\n\n" +
@@ -544,26 +772,16 @@ async function pcProcessAccommodationEvent(event) {
         "Change type: " +
         event.changeType + "\n\n" +
 
-        "Events received: " +
-        state.eventsReceived + "\n" +
+        "Event sequence: " +
+        event.sequence + "\n\n" +
 
-        "Events detected: " +
-        state.eventsDetected + "\n" +
+        pcFormatAccommodationCounters() +
 
-        "Unrelated events ignored: " +
-        state.eventsIgnored + "\n" +
-
-        "Pending events: " +
-        state.eventQueue.length + "\n" +
-
-        "Processing errors: " +
-        state.processingErrors + "\n\n" +
-
-        "LATEST WORKSHEET VALUES\n\n" +
+        "\n\nLATEST WORKSHEET VALUES\n\n" +
 
         rowReport +
 
-        errorReport +
+        pcFormatAccommodationLastError() +
 
         "\n\nMonitoring mode only." +
 
