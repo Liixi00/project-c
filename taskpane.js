@@ -1,7 +1,7 @@
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.3.1
+   Version 0.3.2
    ========================================================= */
 
 
@@ -10,11 +10,18 @@
    ========================================================= */
 
 const PC_APP_STATE = {
+
     excelReady: false,
+
     validationAvailable: false,
+
     configurationAvailable: false,
+
+    accommodationAvailable: false,
+
     busy: false
 };
+
 
 /* =========================================================
    INITIALIZATION
@@ -40,9 +47,17 @@ Office.onReady((info) => {
         typeof validateProjectCDatabase === "function" &&
         typeof formatProjectCValidation === "function";
 
-   PC_APP_STATE.configurationAvailable =
-       typeof readProjectCAccommodationConfig === "function" &&
-       typeof formatProjectCAccommodationConfig === "function";
+    PC_APP_STATE.configurationAvailable =
+        typeof readProjectCAccommodationConfig === "function" &&
+        typeof formatProjectCAccommodationConfig === "function";
+
+    PC_APP_STATE.accommodationAvailable =
+        typeof PC_ACCOMMODATION_STATE !== "undefined" &&
+        typeof startProjectCAccommodationEvents === "function" &&
+        typeof stopProjectCAccommodationEvents === "function" &&
+        typeof pcVerifyAccommodationWriteContext === "function" &&
+        typeof handleProjectCAccommodationChange === "function";
+
 
     document.getElementById("testConnection")
         .addEventListener("click", testConnection);
@@ -52,7 +67,7 @@ Office.onReady((info) => {
 
     document.getElementById("testAccommodationConfig")
         .addEventListener("click", testAccommodationConfiguration);
-   
+
     document.getElementById("offerInput")
         .addEventListener("click", openOfferInput);
 
@@ -62,7 +77,15 @@ Office.onReady((info) => {
     document.getElementById("navAccommodation")
         .addEventListener("click", navigateToAccommodation);
 
+    document.getElementById("startAccommodationMonitoring")
+        .addEventListener("click", startAccommodationMonitoring);
+
+    document.getElementById("stopAccommodationMonitoring")
+        .addEventListener("click", stopAccommodationMonitoring);
+
+
     updateButtonStates();
+
 
     if (!PC_APP_STATE.validationAvailable) {
 
@@ -75,25 +98,38 @@ Office.onReady((info) => {
         return;
     }
 
-if (!PC_APP_STATE.configurationAvailable) {
+    if (!PC_APP_STATE.configurationAvailable) {
+
+        setStatus(
+            "Project C initialized.\n\n" +
+            "Accommodation configuration module " +
+            "could not be loaded.",
+            "error"
+        );
+
+        return;
+    }
+
+    if (!PC_APP_STATE.accommodationAvailable) {
+
+        setStatus(
+            "Project C initialized.\n\n" +
+            "Accommodation module could not be loaded.",
+            "error"
+        );
+
+        return;
+    }
 
     setStatus(
         "Project C initialized.\n\n" +
-        "Accommodation configuration module " +
-        "could not be loaded.",
-        "error"
+        "Development version 0.3.2\n\n" +
+        "Workspace navigation is available.\n" +
+        "Accommodation configuration reader is ready.\n" +
+        "Accommodation module is ready.\n\n" +
+        "Accommodation monitoring: OFF",
+        "success"
     );
-
-    return;
-}
-
-setStatus(
-    "Project C initialized.\n\n" +
-    "Development version 0.3.1\n\n" +
-    "Workspace navigation is available.\n" +
-    "Accommodation configuration reader is ready.",
-    "success"
-);
 });
 
 
@@ -111,6 +147,17 @@ function updateButtonStates() {
         available &&
         PC_APP_STATE.validationAvailable;
 
+    const accommodationAvailable =
+        workspaceAvailable &&
+        PC_APP_STATE.configurationAvailable &&
+        PC_APP_STATE.accommodationAvailable;
+
+    const monitoringActive =
+        PC_APP_STATE.accommodationAvailable &&
+        Boolean(
+            PC_ACCOMMODATION_STATE.eventRegistration
+        );
+
     const enabledButtons = {
 
         offerInput: workspaceAvailable,
@@ -127,7 +174,15 @@ function updateButtonStates() {
 
         testAccommodationConfig:
             workspaceAvailable &&
-            PC_APP_STATE.configurationAvailable
+            PC_APP_STATE.configurationAvailable,
+
+        startAccommodationMonitoring:
+            accommodationAvailable &&
+            !monitoringActive,
+
+        stopAccommodationMonitoring:
+            available &&
+            monitoringActive
     };
 
     Object.entries(enabledButtons)
@@ -169,6 +224,7 @@ function updateButtonStates() {
     });
 }
 
+
 /* =========================================================
    STATUS DISPLAY
    ========================================================= */
@@ -179,6 +235,7 @@ function setStatus(message, type = "") {
         document.getElementById("status");
 
     status.textContent = message;
+
     status.className = type;
 }
 
@@ -192,6 +249,14 @@ function beginOperation(message) {
     if (
         !PC_APP_STATE.excelReady ||
         PC_APP_STATE.busy
+    ) {
+
+        return false;
+    }
+
+    if (
+        PC_APP_STATE.accommodationAvailable &&
+        PC_ACCOMMODATION_STATE.eventProcessing
     ) {
 
         return false;
@@ -237,6 +302,7 @@ async function testConnection() {
                 worksheets.getActiveWorksheet();
 
             worksheets.load("items/name");
+
             activeSheet.load("name");
 
             await context.sync();
@@ -398,6 +464,7 @@ async function navigateOfferInputSection(section) {
             }
 
             let target;
+
             let sectionName;
 
             switch (section) {
@@ -478,6 +545,8 @@ async function navigateOfferInputSection(section) {
         endOperation();
     }
 }
+
+
 /* =========================================================
    ACCOMMODATION CONFIGURATION TEST
    ========================================================= */
@@ -528,6 +597,127 @@ async function testAccommodationConfiguration() {
             "CONFIGURATION TEST FAILED\n\n" +
             error.message +
             "\n\nNo workbook data was modified.",
+            "error"
+        );
+
+    } finally {
+
+        endOperation();
+    }
+}
+
+
+/* =========================================================
+   START ACCOMMODATION MONITORING
+   ========================================================= */
+
+async function startAccommodationMonitoring() {
+
+    if (
+        !PC_APP_STATE.validationAvailable ||
+        !PC_APP_STATE.configurationAvailable ||
+        !PC_APP_STATE.accommodationAvailable
+    ) {
+
+        setStatus(
+            "Required accommodation modules are unavailable.",
+            "error"
+        );
+
+        return;
+    }
+
+    if (
+        PC_ACCOMMODATION_STATE.eventRegistration
+    ) {
+
+        return;
+    }
+
+    if (!beginOperation(
+        "Starting accommodation monitoring...\n\n" +
+        "Verifying workbook safety."
+    )) {
+
+        return;
+    }
+
+    try {
+
+        await startProjectCAccommodationEvents();
+
+        setStatus(
+            "ACCOMMODATION MONITORING STARTED\n\n" +
+            "Workbook safety verification: PASSED\n\n" +
+            "Monitoring accommodation input fields:\n" +
+            "- Room type\n" +
+            "- Bed configuration\n" +
+            "- Occupancy\n\n" +
+            "Accommodation monitoring: ON\n\n" +
+            "Events detected: 0\n\n" +
+            "Monitoring mode only.\n" +
+            "No automatic cell modifications.",
+            "success"
+        );
+
+    } catch (error) {
+
+        setStatus(
+            "ACCOMMODATION MONITORING FAILED\n\n" +
+            error.message +
+            "\n\nMonitoring could not be started." +
+            "\nNo automatic cell modifications.",
+            "error"
+        );
+
+    } finally {
+
+        endOperation();
+    }
+}
+
+
+/* =========================================================
+   STOP ACCOMMODATION MONITORING
+   ========================================================= */
+
+async function stopAccommodationMonitoring() {
+
+    if (
+        !PC_APP_STATE.accommodationAvailable ||
+        !PC_ACCOMMODATION_STATE.eventRegistration
+    ) {
+
+        return;
+    }
+
+    if (!beginOperation(
+        "Stopping accommodation monitoring..."
+    )) {
+
+        return;
+    }
+
+    try {
+
+        await stopProjectCAccommodationEvents();
+
+        setStatus(
+            "ACCOMMODATION MONITORING STOPPED\n\n" +
+            "Accommodation monitoring: OFF\n\n" +
+            "Total events detected: " +
+            PC_ACCOMMODATION_STATE.eventsDetected +
+            "\n\nNo automatic cell modifications.",
+            "success"
+        );
+
+    } catch (error) {
+
+        setStatus(
+            "STOP MONITORING FAILED\n\n" +
+            error.message +
+            "\n\nMonitoring may still be active." +
+            "\nPlease retry.",
             "error"
         );
 
