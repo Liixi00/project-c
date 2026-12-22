@@ -1,41 +1,63 @@
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.2
+   Version 0.3.0
+   ========================================================= */
+
+
+/* =========================================================
+   APPLICATION STATE
+   ========================================================= */
+
+const PC_APP_STATE = {
+    excelReady: false,
+    validationAvailable: false,
+    busy: false
+};
+
+
+/* =========================================================
+   INITIALIZATION
    ========================================================= */
 
 Office.onReady((info) => {
 
-    const connectionButton =
-        document.getElementById("testConnection");
-
-    const validationButton =
-        document.getElementById("validateDatabase");
-
     if (info.host !== Office.HostType.Excel) {
-
-        connectionButton.disabled = true;
-        validationButton.disabled = true;
 
         setStatus(
             "Project C must be opened inside Microsoft Excel.",
             "error"
         );
 
+        updateButtonStates();
+
         return;
     }
 
-    connectionButton.addEventListener(
-        "click",
-        testConnection
-    );
+    PC_APP_STATE.excelReady = true;
 
-    if (
-        typeof validateProjectCDatabase !== "function" ||
-        typeof formatProjectCValidation !== "function"
-    ) {
+    PC_APP_STATE.validationAvailable =
+        typeof validateProjectCDatabase === "function" &&
+        typeof formatProjectCValidation === "function";
 
-        validationButton.disabled = true;
+    document.getElementById("testConnection")
+        .addEventListener("click", testConnection);
+
+    document.getElementById("validateDatabase")
+        .addEventListener("click", runDatabaseValidation);
+
+    document.getElementById("offerInput")
+        .addEventListener("click", openOfferInput);
+
+    document.getElementById("navClient")
+        .addEventListener("click", navigateToClient);
+
+    document.getElementById("navAccommodation")
+        .addEventListener("click", navigateToAccommodation);
+
+    updateButtonStates();
+
+    if (!PC_APP_STATE.validationAvailable) {
 
         setStatus(
             "Project C initialized.\n\n" +
@@ -46,20 +68,82 @@ Office.onReady((info) => {
         return;
     }
 
-    validationButton.addEventListener(
-        "click",
-        runDatabaseValidation
-    );
-
-    validationButton.disabled = false;
-
     setStatus(
         "Project C initialized.\n\n" +
-        "Ready to test Excel connection " +
-        "or validate the database.",
+        "Development version 0.3.0\n\n" +
+        "Workspace navigation is available.",
         "success"
     );
 });
+
+
+/* =========================================================
+   BUTTON STATE MANAGEMENT
+   ========================================================= */
+
+function updateButtonStates() {
+
+    const available =
+        PC_APP_STATE.excelReady &&
+        !PC_APP_STATE.busy;
+
+    const workspaceAvailable =
+        available &&
+        PC_APP_STATE.validationAvailable;
+
+    const enabledButtons = {
+
+        offerInput: workspaceAvailable,
+
+        navClient: workspaceAvailable,
+
+        navAccommodation: workspaceAvailable,
+
+        testConnection: available,
+
+        validateDatabase:
+            available &&
+            PC_APP_STATE.validationAvailable
+    };
+
+    Object.entries(enabledButtons)
+        .forEach(([id, enabled]) => {
+
+            const button =
+                document.getElementById(id);
+
+            if (button) {
+
+                button.disabled = !enabled;
+            }
+        });
+
+    const pendingButtons = [
+
+        "changeInput",
+        "offerCalculator",
+        "refreshCalendars",
+        "generateReports",
+        "navScenarios",
+        "navEvents",
+        "navServices",
+        "navSummary",
+        "addRoomLine",
+        "applyRoomDefaults",
+        "validateAccommodation"
+    ];
+
+    pendingButtons.forEach((id) => {
+
+        const button =
+            document.getElementById(id);
+
+        if (button) {
+
+            button.disabled = true;
+        }
+    });
+}
 
 
 /* =========================================================
@@ -68,10 +152,43 @@ Office.onReady((info) => {
 
 function setStatus(message, type = "") {
 
-    const status = document.getElementById("status");
+    const status =
+        document.getElementById("status");
 
     status.textContent = message;
     status.className = type;
+}
+
+
+/* =========================================================
+   OPERATION MANAGEMENT
+   ========================================================= */
+
+function beginOperation(message) {
+
+    if (
+        !PC_APP_STATE.excelReady ||
+        PC_APP_STATE.busy
+    ) {
+
+        return false;
+    }
+
+    PC_APP_STATE.busy = true;
+
+    updateButtonStates();
+
+    setStatus(message);
+
+    return true;
+}
+
+
+function endOperation() {
+
+    PC_APP_STATE.busy = false;
+
+    updateButtonStates();
 }
 
 
@@ -81,19 +198,10 @@ function setStatus(message, type = "") {
 
 async function testConnection() {
 
-    const connectionButton =
-        document.getElementById("testConnection");
+    if (!beginOperation("Testing Excel connection...")) {
 
-    const validationButton =
-        document.getElementById("validateDatabase");
-
-    const validationWasDisabled =
-        validationButton.disabled;
-
-    connectionButton.disabled = true;
-    validationButton.disabled = true;
-
-    setStatus("Testing Excel connection...");
+        return;
+    }
 
     try {
 
@@ -146,10 +254,7 @@ async function testConnection() {
 
     } finally {
 
-        connectionButton.disabled = false;
-
-        validationButton.disabled =
-            validationWasDisabled;
+        endOperation();
     }
 }
 
@@ -160,19 +265,23 @@ async function testConnection() {
 
 async function runDatabaseValidation() {
 
-    const connectionButton =
-        document.getElementById("testConnection");
+    if (!PC_APP_STATE.validationAvailable) {
 
-    const validationButton =
-        document.getElementById("validateDatabase");
+        setStatus(
+            "Database validation module is unavailable.",
+            "error"
+        );
 
-    connectionButton.disabled = true;
-    validationButton.disabled = true;
+        return;
+    }
 
-    setStatus(
+    if (!beginOperation(
         "Validating Project C database...\n\n" +
         "Please wait."
-    );
+    )) {
+
+        return;
+    }
 
     try {
 
@@ -207,7 +316,142 @@ async function runDatabaseValidation() {
 
     } finally {
 
-        connectionButton.disabled = false;
-        validationButton.disabled = false;
+        endOperation();
+    }
+}
+
+
+/* =========================================================
+   OFFER INPUT NAVIGATION
+   ========================================================= */
+
+async function openOfferInput() {
+
+    await navigateOfferInputSection("offer");
+}
+
+
+async function navigateToClient() {
+
+    await navigateOfferInputSection("client");
+}
+
+
+async function navigateToAccommodation() {
+
+    await navigateOfferInputSection("accommodation");
+}
+
+
+async function navigateOfferInputSection(section) {
+
+    if (!PC_APP_STATE.validationAvailable) {
+
+        return;
+    }
+
+    if (!beginOperation(
+        "Opening OFFER INPUT..."
+    )) {
+
+        return;
+    }
+
+    try {
+
+        await Excel.run(async (context) => {
+
+            const sheet =
+                context.workbook.worksheets
+                    .getItemOrNullObject("OFFER INPUT");
+
+            await context.sync();
+
+            if (sheet.isNullObject) {
+
+                throw new Error(
+                    "The OFFER INPUT worksheet was not found."
+                );
+            }
+
+            let target;
+            let sectionName;
+
+            switch (section) {
+
+                case "offer":
+
+                    target = sheet.getRange("B2");
+
+                    sectionName = "Offer Input";
+
+                    break;
+
+                case "client":
+
+                    target = sheet.getRange("B6");
+
+                    sectionName =
+                        "Client & Request Information";
+
+                    break;
+
+                case "accommodation":
+
+                    const roomsTable =
+                        sheet.tables.getItemOrNullObject(
+                            "tblInputRooms"
+                        );
+
+                    await context.sync();
+
+                    if (roomsTable.isNullObject) {
+
+                        throw new Error(
+                            "The accommodation table " +
+                            "tblInputRooms was not found."
+                        );
+                    }
+
+                    target = roomsTable
+                        .getHeaderRowRange()
+                        .getCell(0, 0);
+
+                    sectionName = "Accommodation";
+
+                    break;
+
+                default:
+
+                    throw new Error(
+                        "Unknown navigation section."
+                    );
+            }
+
+            sheet.activate();
+
+            target.select();
+
+            await context.sync();
+
+            setStatus(
+                "OFFER INPUT opened successfully.\n\n" +
+                "Section: " + sectionName,
+                "success"
+            );
+        });
+
+    } catch (error) {
+
+        setStatus(
+            "NAVIGATION FAILED\n\n" +
+            error.message +
+            "\n\nNo workbook data was modified.",
+            "error"
+        );
+
+    } finally {
+
+        endOperation();
     }
 }
