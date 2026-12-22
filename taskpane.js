@@ -1,7 +1,7 @@
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.3.0
+   Version 0.3.1
    ========================================================= */
 
 
@@ -12,9 +12,9 @@
 const PC_APP_STATE = {
     excelReady: false,
     validationAvailable: false,
+    configurationAvailable: false,
     busy: false
 };
-
 
 /* =========================================================
    INITIALIZATION
@@ -40,12 +40,19 @@ Office.onReady((info) => {
         typeof validateProjectCDatabase === "function" &&
         typeof formatProjectCValidation === "function";
 
+   PC_APP_STATE.configurationAvailable =
+       typeof readProjectCAccommodationConfig === "function" &&
+       typeof formatProjectCAccommodationConfig === "function";
+
     document.getElementById("testConnection")
         .addEventListener("click", testConnection);
 
     document.getElementById("validateDatabase")
         .addEventListener("click", runDatabaseValidation);
 
+    document.getElementById("testAccommodationConfig")
+        .addEventListener("click", testAccommodationConfiguration);
+   
     document.getElementById("offerInput")
         .addEventListener("click", openOfferInput);
 
@@ -68,12 +75,25 @@ Office.onReady((info) => {
         return;
     }
 
+if (!PC_APP_STATE.configurationAvailable) {
+
     setStatus(
         "Project C initialized.\n\n" +
-        "Development version 0.3.0\n\n" +
-        "Workspace navigation is available.",
-        "success"
+        "Accommodation configuration module " +
+        "could not be loaded.",
+        "error"
     );
+
+    return;
+}
+
+setStatus(
+    "Project C initialized.\n\n" +
+    "Development version 0.3.1\n\n" +
+    "Workspace navigation is available.\n" +
+    "Accommodation configuration reader is ready.",
+    "success"
+);
 });
 
 
@@ -103,7 +123,11 @@ function updateButtonStates() {
 
         validateDatabase:
             available &&
-            PC_APP_STATE.validationAvailable
+            PC_APP_STATE.validationAvailable,
+
+        testAccommodationConfig:
+            workspaceAvailable &&
+            PC_APP_STATE.configurationAvailable
     };
 
     Object.entries(enabledButtons)
@@ -144,7 +168,6 @@ function updateButtonStates() {
         }
     });
 }
-
 
 /* =========================================================
    STATUS DISPLAY
@@ -445,6 +468,64 @@ async function navigateOfferInputSection(section) {
 
         setStatus(
             "NAVIGATION FAILED\n\n" +
+            error.message +
+            "\n\nNo workbook data was modified.",
+            "error"
+        );
+
+    } finally {
+
+        endOperation();
+    }
+}
+/* =========================================================
+   ACCOMMODATION CONFIGURATION TEST
+   ========================================================= */
+
+async function testAccommodationConfiguration() {
+
+    if (
+        !PC_APP_STATE.validationAvailable ||
+        !PC_APP_STATE.configurationAvailable
+    ) {
+
+        setStatus(
+            "Required Project C modules are unavailable.",
+            "error"
+        );
+
+        return;
+    }
+
+    if (!beginOperation(
+        "Reading accommodation configuration...\n\n" +
+        "Please wait."
+    )) {
+
+        return;
+    }
+
+    try {
+
+        await Excel.run(async (context) => {
+
+            const config =
+                await readProjectCAccommodationConfig(
+                    context
+                );
+
+            const report =
+                formatProjectCAccommodationConfig(
+                    config
+                );
+
+            setStatus(report, "success");
+        });
+
+    } catch (error) {
+
+        setStatus(
+            "CONFIGURATION TEST FAILED\n\n" +
             error.message +
             "\n\nNo workbook data was modified.",
             "error"
