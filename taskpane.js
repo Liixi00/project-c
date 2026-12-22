@@ -2,12 +2,7 @@
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.3.3
-   ========================================================= */
-
-
-/* =========================================================
-   APPLICATION STATE
+   Version 0.3.4
    ========================================================= */
 
 const PC_APP_STATE = {
@@ -54,11 +49,14 @@ Office.onReady((info) => {
 
     PC_APP_STATE.accommodationAvailable =
         typeof PC_ACCOMMODATION_STATE !== "undefined" &&
+        typeof PC_ACCOMMODATION_RETRY !== "undefined" &&
         typeof startProjectCAccommodationEvents === "function" &&
         typeof stopProjectCAccommodationEvents === "function" &&
         typeof pcVerifyAccommodationWriteContext === "function" &&
         typeof handleProjectCAccommodationChange === "function" &&
-        typeof pcProcessAccommodationQueue === "function";
+        typeof pcProcessAccommodationQueue === "function" &&
+        typeof pcFormatAccommodationCounters === "function" &&
+        typeof pcFormatAccommodationLastError === "function";
 
 
     document.getElementById("testConnection")
@@ -127,7 +125,7 @@ Office.onReady((info) => {
 
         "Project C initialized.\n\n" +
 
-        "Development version 0.3.3\n\n" +
+        "Development version 0.3.4\n\n" +
 
         "Workspace navigation is available.\n" +
 
@@ -135,7 +133,9 @@ Office.onReady((info) => {
 
         "Accommodation module is ready.\n" +
 
-        "Sequential event processing is ready.\n\n" +
+        "Sequential event processing is ready.\n" +
+
+        "Automatic event retry is ready.\n\n" +
 
         "Accommodation monitoring: OFF",
 
@@ -294,7 +294,6 @@ function endOperation() {
 
     updateButtonStates();
 
-    // Resume events received during a task pane operation.
     if (PC_APP_STATE.accommodationAvailable) {
 
         void pcProcessAccommodationQueue();
@@ -668,8 +667,6 @@ async function startAccommodationMonitoring() {
 
         await startProjectCAccommodationEvents();
 
-        const state = PC_ACCOMMODATION_STATE;
-
         setStatus(
 
             "ACCOMMODATION MONITORING STARTED\n\n" +
@@ -686,24 +683,13 @@ async function startAccommodationMonitoring() {
 
             "Accommodation monitoring: ON\n\n" +
 
-            "Event processing: SEQUENTIAL\n\n" +
+            "Event processing: SEQUENTIAL\n" +
 
-            "Events received: " +
-            state.eventsReceived + "\n" +
+            "Automatic retry: ENABLED\n\n" +
 
-            "Events detected: " +
-            state.eventsDetected + "\n" +
+            pcFormatAccommodationCounters() +
 
-            "Unrelated events ignored: " +
-            state.eventsIgnored + "\n" +
-
-            "Pending events: " +
-            state.eventQueue.length + "\n" +
-
-            "Processing errors: " +
-            state.processingErrors + "\n\n" +
-
-            "Monitoring mode only.\n" +
+            "\n\nMonitoring mode only.\n" +
 
             "No automatic cell modifications.",
 
@@ -760,36 +746,15 @@ async function stopAccommodationMonitoring() {
 
         const state = PC_ACCOMMODATION_STATE;
 
-        const errorReport =
-            state.processingErrors > 0
-
-                ? "\n\nLast processing error:\n" +
-                  state.lastError
-
-                : "";
-
         setStatus(
 
             "ACCOMMODATION MONITORING STOPPED\n\n" +
 
             "Accommodation monitoring: OFF\n\n" +
 
-            "Total events received: " +
-            state.eventsReceived + "\n" +
+            pcFormatAccommodationCounters(true) +
 
-            "Total events detected: " +
-            state.eventsDetected + "\n" +
-
-            "Unrelated events ignored: " +
-            state.eventsIgnored + "\n" +
-
-            "Pending events: " +
-            state.eventQueue.length + "\n" +
-
-            "Processing errors: " +
-            state.processingErrors +
-
-            errorReport +
+            pcFormatAccommodationLastError() +
 
             "\n\nNo automatic cell modifications.",
 
