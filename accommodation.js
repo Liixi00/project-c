@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Accommodation Module
-   Version 0.3.4
+   Version 0.3.5
    ========================================================= */
 
 const PC_ACCOMMODATION_RETRY = {
@@ -41,7 +41,8 @@ const PC_ACCOMMODATION_STATE = {
 
     lastError: "",
 
-    lastReconciledRows: []
+    lastReconciledRows: [],
+    automaticWrites: 0
 };
 
 
@@ -158,6 +159,7 @@ function pcResetAccommodationSession() {
     state.lastError = "";
 
     state.lastReconciledRows = [];
+    state.automaticWrites = 0;
 }
 
 
@@ -247,7 +249,8 @@ function pcFormatAccommodationCounters(
         state.retryAttempts + "\n" +
 
         "Recovered events: " +
-        state.recoveredEvents
+        state.recoveredEvents + "\n" +
+        "Completed write batches: " + state.automaticWrites
     );
 }
 
@@ -295,6 +298,12 @@ async function startProjectCAccommodationEvents() {
                 await pcVerifyAccommodationWriteContext(
                     context
                 );
+
+            // Initialize all existing input rows before registering events.
+            const body = verified.table.getDataBodyRange();
+            body.load("address");
+            await context.sync();
+            await pcReconcileAccommodationRange(context, verified, body);
 
             const registration =
                 verified.sheet.onChanged.add(
@@ -491,7 +500,7 @@ async function pcProcessAccommodationQueue(
 
                         pcFormatAccommodationLastError() +
 
-                        "\n\nNo automatic cell modifications.",
+                        "\n\nEarlier or partially completed writes may exist.",
 
                         state.processingErrors > 0
                             ? "error"
@@ -535,7 +544,7 @@ async function pcProcessAccommodationQueue(
 
                     pcFormatAccommodationLastError() +
 
-                    "\n\nNo automatic cell modifications.",
+                    "\n\nEarlier or partially completed writes may exist.",
 
                     "error"
                 );
@@ -555,7 +564,9 @@ async function pcProcessAccommodationQueue(
             if (!result) {
 
                 state.eventsIgnored++;
-
+                setStatus("UNRELATED ACCOMMODATION EVENT IGNORED\n\n" +
+                    pcFormatAccommodationCounters() + pcFormatAccommodationLastError(),
+                    state.processingErrors ? "error" : "success");
                 continue;
             }
 
@@ -592,13 +603,14 @@ async function pcReadAccommodationEvent(event) {
                 context
             );
 
+        return await pcReconcileAccommodationRange(context, verified,
+            verified.sheet.getRange(event.address));
+    });
+}
+
+// Idempotent reconciliation: self-generated events converge without further writes.
+async function pcReconcileAccommodationRange(context, verified, changedRange) {
         const table = verified.table;
-
-        const sheet = verified.sheet;
-
-        const changedRange =
-            sheet.getRange(event.address);
-
         const fieldNames = [
             "Room type",
             "Bed configuration",
@@ -666,63 +678,86 @@ async function pcReadAccommodationEvent(event) {
         for (const range of fieldRanges) {
 
             range.load(
-                "values,rowIndex,rowCount"
+                "values,formulas,rowIndex,rowCount"
             );
         }
 
         await context.sync();
 
         const reconciledRows = [];
-
-        const sortedRowIndexes =
-            Array.from(affectedRowIndexes)
-                .sort((a, b) => a - b);
-
-        for (const rowIndex of sortedRowIndexes) {
-
-            const rowValues = {};
-
-            fieldRanges.forEach((range, index) => {
-
-                const offset =
-                    rowIndex - range.rowIndex;
-
-                if (
-                    offset < 0 ||
-                    offset >= range.rowCount
-                ) {
-
-                    throw new Error(
-                        "Accommodation row alignment failed."
-                    );
-                }
-
-                rowValues[fieldNames[index]] =
-                    range.values[offset][0];
-            });
-
-            reconciledRows.push({
-
-                worksheetRow: rowIndex + 1,
-
-                roomType:
-                    rowValues["Room type"],
-
-                bedConfiguration:
-                    rowValues["Bed configuration"],
-
-                occupancy:
-                    rowValues["Occupancy"]
-            });
+        const plans = [];
+        const roomChecks = [];
+        for (const rowIndex of [...affectedRowIndexes].sort((a,b)=>a-b)) {
+            const offsets = fieldRanges.map(r => rowIndex - r.rowIndex);
+            if (offsets.some((o,i)=>o<0 || o>=fieldRanges[i].rowCount)) {
+                throw new Error("Accommodation row alignment failed.");
+            }
+            const values = fieldRanges.map((r,i)=>r.values[offsets[i]][0]);
+            if (fieldRanges.some((r,i)=>typeof r.formulas[offsets[i]][0] === "string" && r.formulas[offsets[i]][0].startsWith("="))) {
+                throw new Error("Formula in accommodation input row " + (rowIndex+1) + "; automatic writes blocked.");
+            }
+            const roomCell = fieldRanges[0].getCell(offsets[0],0);
+            roomCell.load("values,formulas");
+            roomChecks.push({cell:roomCell,original:values[0]});
+            const options = pcAccommodationOptions(verified.config, values[0]);
+            const next = [pcAccommodationSelection(values[1], options.beds),
+                          pcAccommodationSelection(values[2], options.occupancies)];
+            for (let i=1;i<=2;i++) {
+                const cell = fieldRanges[i].getCell(offsets[i],0);
+                cell.load("address,values,formulas");
+                cell.dataValidation.load("rule,errorAlert,ignoreBlanks");
+                plans.push({cell, original:values[i], next:next[i-1], options:i===1?options.beds:options.occupancies});
+            }
+            reconciledRows.push({worksheetRow:rowIndex+1,roomType:values[0],bedConfiguration:next[0],occupancy:next[1]});
         }
-
-        return {
-            affectedFields,
-            reconciledRows
-        };
-    });
+        await context.sync();
+        // Preflight every target before queuing any writes.
+        for (const p of roomChecks) {
+            if (p.cell.values[0][0] !== p.original || String(p.cell.formulas[0][0]).startsWith("=")) throw new Error("Room type changed during preflight; edit the row again.");
+        }
+        for (const p of plans) {
+            if (p.cell.values[0][0] !== p.original || String(p.cell.formulas[0][0]).startsWith("=")) {
+                throw new Error("Accommodation input changed during preflight; edit the row again to reconcile.");
+            }
+            const address = p.cell.address.split("!").pop().replace(/\$/g, "");
+            p.rule = p.options.length ? {list:{inCellDropDown:true,source:p.options.join(",")}} :
+                {custom:{formula:"=LEN("+address+")=0"}};
+        }
+        let changed = false;
+        for (const p of plans) {
+            const dv = p.cell.dataValidation;
+            const old = dv.rule || {};
+            const sameRule = p.options.length ? old.list?.source === p.rule.list.source && old.list?.inCellDropDown === true : old.custom?.formula === p.rule.custom.formula;
+            if (!sameRule) { dv.rule = p.rule; changed = true; }
+            if (dv.ignoreBlanks !== true) { dv.ignoreBlanks = true; changed = true; }
+            if (!dv.errorAlert?.showAlert || String(dv.errorAlert.style).toLowerCase() !== "stop") {
+                dv.errorAlert = {showAlert:true,style:"Stop",title:"Invalid accommodation entry",message:"Select a permitted option after choosing a room type."};
+                changed = true;
+            }
+            if (p.original !== p.next) { p.cell.values = [[p.next]]; changed = true; }
+        }
+        if (changed) {
+            await context.sync();
+            PC_ACCOMMODATION_STATE.automaticWrites++;
+        }
+        return {affectedFields,reconciledRows};
 }
 
+function pcAccommodationOptions(config, roomName) {
+    if (roomName === "" || roomName == null) return {beds:[],occupancies:[]};
+    const room = config.roomTypes.find(r=>pcConfigCode(r.RoomName)===pcConfigCode(roomName));
+    if (!room) throw new Error("Unknown or inactive room type: " + roomName);
+    const map = {SGC:["Single"],QEC:["Queen"],TWC:config.operational.twinConversion?["Twin","Queen"]:["Twin"],QECH:["Queen"],KGBBC:["King"],SKA:["King"]};
+    const beds = map[pcConfigCode(room.RoomCode)];
+    const occupancies = ["SGL","DBL","TRPL","QUAD"].filter(k=>pcConfigCode(room[k])==="YES");
+    if (!Array.isArray(beds) || !occupancies.length) throw new Error("Missing dependent options for " + roomName);
+    return {beds,occupancies};
+}
+
+function pcAccommodationSelection(value, options) {
+    if (options.length===1) return options[0];
+    return options.includes(value)?value:"";
+}
 
 /* =========================================================
    EVENT REPORT
@@ -783,9 +818,7 @@ function pcReportAccommodationEvent(event, result) {
 
         pcFormatAccommodationLastError() +
 
-        "\n\nMonitoring mode only." +
-
-        "\nNo automatic cell modifications.",
+        "\n\nDependent dropdown reconciliation completed.",
 
         state.processingErrors > 0
             ? "error"

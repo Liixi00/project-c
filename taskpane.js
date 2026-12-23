@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.3.4
+   Version 0.3.5
    ========================================================= */
 
 const PC_APP_STATE = {
@@ -125,7 +125,7 @@ Office.onReady((info) => {
 
         "Project C initialized.\n\n" +
 
-        "Development version 0.3.4\n\n" +
+        "Development version 0.3.5\n\n" +
 
         "Workspace navigation is available.\n" +
 
@@ -689,9 +689,7 @@ async function startAccommodationMonitoring() {
 
             pcFormatAccommodationCounters() +
 
-            "\n\nMonitoring mode only.\n" +
-
-            "No automatic cell modifications.",
+            "\n\nDependent dropdown automation: ENABLED",
 
             "success"
         );
@@ -706,7 +704,7 @@ async function startAccommodationMonitoring() {
 
             "\n\nMonitoring could not be started." +
 
-            "\nNo automatic cell modifications.",
+            "\nStartup may have partially modified dependent fields.",
 
             "error"
         );
@@ -756,7 +754,7 @@ async function stopAccommodationMonitoring() {
 
             pcFormatAccommodationLastError() +
 
-            "\n\nNo automatic cell modifications.",
+            "\n\nDependent dropdown changes remain in the worksheet.",
 
             state.processingErrors > 0
                 ? "error"

@@ -1,135 +1,53 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
     <title>Project C</title>
-
     <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
-
     <link rel="stylesheet" href="styles.css?v=0.3.0">
 </head>
-
 <body>
-
     <header>
         <h1>PROJECT C</h1>
         <p>Groups &amp; Events Management</p>
-        <span>Development version 0.3.4</span>
+        <span>Development version 0.3.5</span>
     </header>
-
     <main>
-
         <h2>WORKSPACE</h2>
-
-        <button id="offerInput" class="primary" disabled>
-            Offer Input
-        </button>
-
-        <button id="changeInput" disabled>
-            Change Input
-        </button>
-
-        <button id="offerCalculator" disabled>
-            Offer Calculator
-        </button>
-
-        <button id="refreshCalendars" disabled>
-            Refresh Calendars
-        </button>
-
-        <button id="generateReports" disabled>
-            Generate Reports
-        </button>
-
+        <button id="offerInput" class="primary" disabled>Offer Input</button>
+        <button id="changeInput" disabled>Change Input</button>
+        <button id="offerCalculator" disabled>Offer Calculator</button>
+        <button id="refreshCalendars" disabled>Refresh Calendars</button>
+        <button id="generateReports" disabled>Generate Reports</button>
         <hr>
-
         <h2>OFFER INPUT — QUICK NAVIGATION</h2>
-
         <div class="navigation-grid">
-
-            <button id="navClient" disabled>
-                Client &amp; Request
-            </button>
-
-            <button id="navScenarios" disabled>
-                Scenarios
-            </button>
-
-            <button id="navAccommodation" disabled>
-                Accommodation
-            </button>
-
-            <button id="navEvents" disabled>
-                Events
-            </button>
-
-            <button id="navServices" disabled>
-                Services
-            </button>
-
-            <button id="navSummary" disabled>
-                Summary
-            </button>
-
+        <button id="navClient" disabled>Client &amp; Request</button>
+        <button id="navScenarios" disabled>Scenarios</button>
+        <button id="navAccommodation" disabled>Accommodation</button>
+        <button id="navEvents" disabled>Events</button>
+        <button id="navServices" disabled>Services</button>
+        <button id="navSummary" disabled>Summary</button>
         </div>
-
         <hr>
-
         <h2>ACCOMMODATION ACTIONS</h2>
-
-        <button id="addRoomLine" disabled>
-            Add Room Line
-        </button>
-
-        <button id="applyRoomDefaults" disabled>
-            Apply Suggested Defaults
-        </button>
-
-        <button id="validateAccommodation" disabled>
-            Validate Accommodation
-        </button>
-
+        <button id="addRoomLine" disabled>Add Room Line</button>
+        <button id="applyRoomDefaults" disabled>Apply Suggested Defaults</button>
+        <button id="validateAccommodation" disabled>Validate Accommodation</button>
         <hr>
-
         <h2>SYSTEM ADMINISTRATION</h2>
-
-        <button id="testConnection" disabled>
-            Test Excel Connection
-        </button>
-
-        <button id="validateDatabase" disabled>
-            Validate Database
-        </button>
-
-        <button id="testAccommodationConfig" disabled>
-            Test Accommodation Configuration
-        </button>
-
-        <button id="startAccommodationMonitoring" disabled>
-            Start Accommodation Monitoring
-        </button>
-
-        <button id="stopAccommodationMonitoring" disabled>
-            Stop Accommodation Monitoring
-        </button>
-
-        <div id="status" role="status" aria-live="polite">
-            Initializing Project C...
-        </div>
-
+        <button id="testConnection" disabled>Test Excel Connection</button>
+        <button id="validateDatabase" disabled>Validate Database</button>
+        <button id="testAccommodationConfig" disabled>Test Accommodation Configuration</button>
+        <button id="startAccommodationMonitoring" disabled>Start Accommodation Monitoring</button>
+        <button id="stopAccommodationMonitoring" disabled>Stop Accommodation Monitoring</button>
+        <div id="status" role="status" aria-live="polite">Initializing Project C...</div>
     </main>
-
-    <footer>
-        Project C | Development Environment
-    </footer>
-
+    <footer>Project C | Development Environment</footer>
     <script src="validation.js?v=0.2.1"></script>
     <script src="configuration.js?v=0.3.1"></script>
-    <script src="accommodation.js?v=0.3.4"></script>
-    <script src="taskpane.js?v=0.3.4"></script>
-
+    <script src="accommodation.js?v=0.3.5"></script>
+    <script src="taskpane.js?v=0.3.5"></script>
 </body>
 </html>
