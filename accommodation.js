@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Accommodation Module
-   Version 0.3.5
+   Version 0.3.6
    ========================================================= */
 
 const PC_ACCOMMODATION_RETRY = {
@@ -101,11 +101,7 @@ async function pcVerifyAccommodationWriteContext(context) {
 
     await context.sync();
 
-    const requiredHeaders = [
-        "Room type",
-        "Bed configuration",
-        "Occupancy"
-    ];
+    const requiredHeaders = PC_MONITORED_FIELDS;
 
     const actualHeaders = headers.values[0];
 
@@ -187,6 +183,8 @@ function pcIsTemporaryAccommodationError(error) {
     ).toLowerCase();
 
     return (
+
+        code === "pc_input_changed" ||
 
         code === "invalidoperationincelleditmode" ||
 
@@ -480,7 +478,7 @@ async function pcProcessAccommodationQueue(
 
                         "ACCOMMODATION PROCESSING DEFERRED\n\n" +
 
-                        "Excel is currently in cell-editing mode.\n\n" +
+                        "Excel is busy editing or the input changed during verification.\n\n" +
 
                         "You may finish entering your values normally.\n\n" +
 
@@ -608,139 +606,231 @@ async function pcReadAccommodationEvent(event) {
     });
 }
 
-// Idempotent reconciliation: self-generated events converge without further writes.
-async function pcReconcileAccommodationRange(context, verified, changedRange) {
-        const table = verified.table;
-        const fieldNames = [
-            "Room type",
-            "Bed configuration",
-            "Occupancy"
-        ];
+// Fields which may receive suggestions. Their ownership travels with the table row.
+const PC_QUANTITY_FIELDS = [
+    "Adults per room", "Children per room", "Extra beds per room",
+    "Paying BF guests per room", "Complimentary rooms",
+    "Complimentary BF rooms", "Complimentary extra bed rooms",
+    "Taxable guests per room"
+];
+const PC_DEFAULT_TRACKING = "Default tracking";
+const PC_MONITORED_FIELDS = [
+    "Room type", "Bed configuration", "Occupancy", "Room quantity", "Rate basis",
+    ...PC_QUANTITY_FIELDS, PC_DEFAULT_TRACKING
+];
 
-        const fieldRanges = fieldNames.map(
-            field => table.columns
-                .getItem(field)
-                .getDataBodyRange()
-        );
+function pcBlank(value) {
+    return value === "" || value == null;
+}
 
-        const intersections = fieldRanges.map(
-            range => changedRange
-                .getIntersectionOrNullObject(range)
-        );
+function pcValidQuantity(value) {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
 
-        await context.sync();
+// A blank tracking cell is a new/untracked row. Existing nonblank inputs
+// are conservatively considered manual. Never interpret corrupt metadata as a reset.
+function pcReadDefaultTracking(raw) {
+    if (pcBlank(raw)) return null;
+    let data;
+    try { data = JSON.parse(raw); } catch (_) {
+        throw new Error("Invalid Default tracking value. Automatic writes blocked.");
+    }
+    if (!data || data.v !== 1 || !Array.isArray(data.fields) ||
+        data.fields.length !== PC_QUANTITY_FIELDS.length ||
+        data.fields.some(f => !f || typeof f.manual !== "boolean" ||
+            !Object.prototype.hasOwnProperty.call(f, "last") ||
+            !["string", "number", "boolean"].includes(typeof f.last))) {
+        throw new Error("Unrecognized Default tracking format. Automatic writes blocked.");
+    }
+    return data.fields;
+}
 
-        const affectedFields = [];
+// Pure default engine: reconcile currently observed values before suggesting new ones.
+// Comparing against persisted last suggestions also protects edits made with monitoring off.
+function pcResolveRoomQuantities(config, input, reset = false) {
+    const current = PC_QUANTITY_FIELDS.map(name => input[name] ?? "");
+    const previous = pcReadDefaultTracking(input[PC_DEFAULT_TRACKING]);
+    const manual = current.map((value, i) => reset ? false : previous
+        ? previous[i].manual || value !== previous[i].last
+        : !pcBlank(value));
 
-        const affectedIntersections = [];
+    const room = config.roomTypes.find(r =>
+        pcConfigCode(r.RoomName) === pcConfigCode(input["Room type"]));
+    const occupancy = input["Occupancy"];
+    const capacity = {SGL:1, DBL:2, TRPL:3, QUAD:4}[occupancy];
+    const validOccupancy = Boolean(room && capacity &&
+        pcConfigCode(room[occupancy]) === "YES");
+    const rate = config.rateBasis.find(r =>
+        pcConfigCode(r.RateBasisName) === pcConfigCode(input["Rate basis"]) ||
+        pcConfigCode(r.RateBasisCode) === pcConfigCode(input["Rate basis"]));
+    const basis = rate ? pcConfigCode(rate.RateBasisCode) : "";
+    const next = current.slice();
+    const auto = (index, suggestion) => {
+        if (!manual[index]) next[index] = suggestion;
+    };
 
-        intersections.forEach((intersection, index) => {
+    auto(0, validOccupancy ? capacity : "");
+    auto(1, validOccupancy ? 0 : "");
+    auto(2, validOccupancy ?
+        (occupancy === "TRPL" && pcConfigCode(room.ExtraBedRequiredForTriple) === "YES" ? 1 : 0)
+        : "");
+    const guests = pcValidQuantity(next[0]) && pcValidQuantity(next[1]) &&
+        Number.isSafeInteger(next[0] + next[1]) ? next[0] + next[1] : "";
+    auto(3, basis === "RO" ? 0 : basis === "BB" ? guests : "");
+    auto(4, room ? 0 : "");
+    auto(5, room ? 0 : "");
+    auto(6, room ? 0 : "");
+    auto(7, guests);
 
-            if (!intersection.isNullObject) {
+    // Clearing every monitored input and quantity returns the row to its initial state.
+    // Clearing just one auto-filled cell, on the other hand, is a manual blank.
+    const emptyRow = ["Room type", "Bed configuration", "Occupancy", "Room quantity", "Rate basis"]
+        .every(name => pcBlank(input[name])) && current.every(pcBlank);
+    const tracking = emptyRow ? "" : JSON.stringify({
+        v:1, fields: next.map((value, i) => ({manual:manual[i],last:value}))
+    });
+    if (emptyRow) manual.fill(false);
+    return {next, tracking, manual};
+}
 
-                affectedFields.push(
-                    fieldNames[index]
-                );
+// The original v0.3.5 dropdown logic remains in use. All writes are
+// planned and checked before any modifications are queued.
+async function pcReconcileAccommodationRange(context, verified, changedRange, reset = false) {
+    const fieldNames = PC_MONITORED_FIELDS;
+    const fieldRanges = fieldNames.map(name =>
+        verified.table.columns.getItem(name).getDataBodyRange());
+    const intersections = fieldRanges.map(range =>
+        changedRange.getIntersectionOrNullObject(range));
+    await context.sync();
 
-                affectedIntersections.push(
-                    intersection
-                );
+    const affectedFields = [];
+    const affectedIntersections = [];
+    intersections.forEach((intersection, i) => {
+        if (!intersection.isNullObject) {
+            affectedFields.push(fieldNames[i]);
+            affectedIntersections.push(intersection);
+            intersection.load("rowIndex,rowCount");
+        }
+    });
+    if (!affectedFields.length) return null;
+    await context.sync();
 
-                intersection.load(
-                    "rowIndex,rowCount"
-                );
-            }
+    const rowIndexes = new Set();
+    for (const intersection of affectedIntersections) {
+        for (let i=0; i<intersection.rowCount; i++) rowIndexes.add(intersection.rowIndex+i);
+    }
+    for (const range of fieldRanges) range.load("values,formulas,rowIndex,rowCount");
+    await context.sync();
+
+    const checks = [], plans = [], reconciledRows = [];
+    for (const rowIndex of [...rowIndexes].sort((a,b)=>a-b)) {
+        const offsets = fieldRanges.map(r=>rowIndex-r.rowIndex);
+        if (offsets.some((o,i)=>o<0 || o>=fieldRanges[i].rowCount)) {
+            throw new Error("Accommodation row alignment failed.");
+        }
+        const values = fieldRanges.map((r,i)=>r.values[offsets[i]][0]);
+        if (fieldRanges.some((r,i)=>String(r.formulas[offsets[i]][0]).startsWith("="))) {
+            throw new Error("Formula in accommodation input row "+(rowIndex+1)+"; automatic writes blocked.");
+        }
+        const input = Object.fromEntries(fieldNames.map((name,i)=>[name,values[i]]));
+        const options = pcAccommodationOptions(verified.config,input["Room type"]);
+        const bed = pcAccommodationSelection(input["Bed configuration"],options.beds);
+        const occupancy = pcAccommodationSelection(input["Occupancy"],options.occupancies);
+        const quantities = pcResolveRoomQuantities(verified.config,{
+            ...input, "Bed configuration":bed, "Occupancy":occupancy
+        },reset);
+        const desired = {
+            "Bed configuration":bed, "Occupancy":occupancy,
+            ...Object.fromEntries(PC_QUANTITY_FIELDS.map((name,i)=>[name,quantities.next[i]])),
+            [PC_DEFAULT_TRACKING]:quantities.tracking
+        };
+        fieldNames.forEach((name,i)=>{
+            const cell = fieldRanges[i].getCell(offsets[i],0);
+            cell.load("address,values,formulas");
+            checks.push({cell, original:values[i]});
+            if (!Object.prototype.hasOwnProperty.call(desired,name)) return;
+            const dependentOptions = name==="Bed configuration" ? options.beds :
+                name==="Occupancy" ? options.occupancies : null;
+            if (dependentOptions) cell.dataValidation.load("rule,errorAlert,ignoreBlanks");
+            plans.push({cell, original:values[i], next:desired[name], options:dependentOptions});
         });
-
-        if (affectedFields.length === 0) {
-
-            return null;
+        reconciledRows.push({
+            worksheetRow:rowIndex+1, roomType:input["Room type"],
+            bedConfiguration:bed, occupancy,
+            quantities:quantities.next, manual:quantities.manual
+        });
+    }
+    await context.sync();
+    for (const p of checks) {
+        if (p.cell.values[0][0] !== p.original || String(p.cell.formulas[0][0]).startsWith("=")) {
+            const error = new Error("Accommodation input changed during preflight; retrying the latest values.");
+            error.code = "PC_INPUT_CHANGED";
+            throw error;
         }
-
-        await context.sync();
-
-        const affectedRowIndexes = new Set();
-
-        for (const intersection of affectedIntersections) {
-
-            for (
-                let offset = 0;
-                offset < intersection.rowCount;
-                offset++
-            ) {
-
-                affectedRowIndexes.add(
-                    intersection.rowIndex + offset
-                );
-            }
-        }
-
-        for (const range of fieldRanges) {
-
-            range.load(
-                "values,formulas,rowIndex,rowCount"
-            );
-        }
-
-        await context.sync();
-
-        const reconciledRows = [];
-        const plans = [];
-        const roomChecks = [];
-        for (const rowIndex of [...affectedRowIndexes].sort((a,b)=>a-b)) {
-            const offsets = fieldRanges.map(r => rowIndex - r.rowIndex);
-            if (offsets.some((o,i)=>o<0 || o>=fieldRanges[i].rowCount)) {
-                throw new Error("Accommodation row alignment failed.");
-            }
-            const values = fieldRanges.map((r,i)=>r.values[offsets[i]][0]);
-            if (fieldRanges.some((r,i)=>typeof r.formulas[offsets[i]][0] === "string" && r.formulas[offsets[i]][0].startsWith("="))) {
-                throw new Error("Formula in accommodation input row " + (rowIndex+1) + "; automatic writes blocked.");
-            }
-            const roomCell = fieldRanges[0].getCell(offsets[0],0);
-            roomCell.load("values,formulas");
-            roomChecks.push({cell:roomCell,original:values[0]});
-            const options = pcAccommodationOptions(verified.config, values[0]);
-            const next = [pcAccommodationSelection(values[1], options.beds),
-                          pcAccommodationSelection(values[2], options.occupancies)];
-            for (let i=1;i<=2;i++) {
-                const cell = fieldRanges[i].getCell(offsets[i],0);
-                cell.load("address,values,formulas");
-                cell.dataValidation.load("rule,errorAlert,ignoreBlanks");
-                plans.push({cell, original:values[i], next:next[i-1], options:i===1?options.beds:options.occupancies});
-            }
-            reconciledRows.push({worksheetRow:rowIndex+1,roomType:values[0],bedConfiguration:next[0],occupancy:next[1]});
-        }
-        await context.sync();
-        // Preflight every target before queuing any writes.
-        for (const p of roomChecks) {
-            if (p.cell.values[0][0] !== p.original || String(p.cell.formulas[0][0]).startsWith("=")) throw new Error("Room type changed during preflight; edit the row again.");
-        }
-        for (const p of plans) {
-            if (p.cell.values[0][0] !== p.original || String(p.cell.formulas[0][0]).startsWith("=")) {
-                throw new Error("Accommodation input changed during preflight; edit the row again to reconcile.");
-            }
-            const address = p.cell.address.split("!").pop().replace(/\$/g, "");
-            p.rule = p.options.length ? {list:{inCellDropDown:true,source:p.options.join(",")}} :
-                {custom:{formula:"=LEN("+address+")=0"}};
-        }
-        let changed = false;
-        for (const p of plans) {
+    }
+    for (const p of plans.filter(p=>p.options!==null)) {
+        const address = p.cell.address.split("!").pop().replace(/\$/g,"");
+        p.rule = p.options.length ? {list:{inCellDropDown:true,source:p.options.join(",")}} :
+            {custom:{formula:"=LEN("+address+")=0"}};
+    }
+    let changed = false;
+    for (const p of plans) {
+        if (p.options!==null) {
             const dv = p.cell.dataValidation;
             const old = dv.rule || {};
-            const sameRule = p.options.length ? old.list?.source === p.rule.list.source && old.list?.inCellDropDown === true : old.custom?.formula === p.rule.custom.formula;
-            if (!sameRule) { dv.rule = p.rule; changed = true; }
-            if (dv.ignoreBlanks !== true) { dv.ignoreBlanks = true; changed = true; }
-            if (!dv.errorAlert?.showAlert || String(dv.errorAlert.style).toLowerCase() !== "stop") {
-                dv.errorAlert = {showAlert:true,style:"Stop",title:"Invalid accommodation entry",message:"Select a permitted option after choosing a room type."};
-                changed = true;
+            const sameRule = p.options.length ?
+                old.list?.source===p.rule.list.source && old.list?.inCellDropDown===true :
+                old.custom?.formula===p.rule.custom.formula;
+            if (!sameRule) { dv.rule=p.rule; changed=true; }
+            if (dv.ignoreBlanks!==true) { dv.ignoreBlanks=true; changed=true; }
+            if (!dv.errorAlert?.showAlert || String(dv.errorAlert.style).toLowerCase()!=="stop") {
+                dv.errorAlert={showAlert:true,style:"Stop",title:"Invalid accommodation entry",
+                    message:"Select a permitted option after choosing a room type."};
+                changed=true;
             }
-            if (p.original !== p.next) { p.cell.values = [[p.next]]; changed = true; }
         }
-        if (changed) {
-            await context.sync();
-            PC_ACCOMMODATION_STATE.automaticWrites++;
+        if (p.original!==p.next) {
+            p.cell.values=[[p.next]];
+            changed=true;
         }
-        return {affectedFields,reconciledRows};
+    }
+    if (changed) {
+        await context.sync();
+        PC_ACCOMMODATION_STATE.automaticWrites++;
+    }
+    return {affectedFields,reconciledRows};
+}
+
+// Only reset a single explicitly selected data row; never an entire table.
+async function pcResetSelectedRoomDefaults() {
+    return await Excel.run(async context=>{
+        const verified = await pcVerifyAccommodationWriteContext(context);
+        const sheet = context.workbook.worksheets.getActiveWorksheet();
+        const selected = context.workbook.getSelectedRange();
+        sheet.load("name");
+        selected.load("rowCount");
+        await context.sync();
+        if (sheet.name!=="OFFER INPUT" || selected.rowCount!==1) {
+            throw new Error("Select a cell in one accommodation data row on OFFER INPUT.");
+        }
+        const body = verified.table.getDataBodyRange();
+        const intersection = selected.getIntersectionOrNullObject(body);
+        await context.sync();
+        if (intersection.isNullObject) throw new Error("Select a cell in one accommodation data row.");
+        intersection.load("rowIndex");
+        body.load("rowIndex");
+        await context.sync();
+        // Reconcile the full selected row, even if the selected cell is a formula column.
+        const row = body.getRow(intersection.rowIndex-body.rowIndex);
+        return await pcReconcileAccommodationRange(context,verified,row,true);
+    });
+}
+
+function pcFormatQuantityRows(rows) {
+    return rows.map(row=> "Row "+row.worksheetRow+"\n"+
+        PC_QUANTITY_FIELDS.map((name,i)=>name+": "+
+            pcAccommodationDisplayValue(row.quantities[i])+
+            (row.manual[i] ? " (manual)" : " (auto)")).join("\n")).join("\n\n");
 }
 
 function pcAccommodationOptions(config, roomName) {
@@ -814,11 +904,12 @@ function pcReportAccommodationEvent(event, result) {
 
         "\n\nLATEST WORKSHEET VALUES\n\n" +
 
-        rowReport +
+        rowReport + "\n\nQUANTITY DEFAULTS\n\n" +
+        pcFormatQuantityRows(result.reconciledRows) +
 
         pcFormatAccommodationLastError() +
 
-        "\n\nDependent dropdown reconciliation completed.",
+        "\n\nDependent dropdown and quantity reconciliation completed.",
 
         state.processingErrors > 0
             ? "error"
