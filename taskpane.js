@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.4.1.1
+   Version 0.4.2
    ========================================================= */
 
 const PC_APP_STATE = {
@@ -17,6 +17,7 @@ const PC_APP_STATE = {
 
     requestDatabaseAvailable: false,
     draftWorkspaceAvailable: false,
+    revisionAvailable: false,
     busy: false
 };
 
@@ -77,6 +78,11 @@ Office.onReady((info) => {
         typeof pcActivateProjectCChangeDraft === "function" &&
         typeof pcShowProjectCIDCounters === "function" &&
         typeof pcUpdateProjectCIDCounter === "function";
+    PC_APP_STATE.revisionAvailable=typeof pcSaveProjectCOfferRevision==="function" && typeof pcViewProjectCOfferHistory==="function" && typeof pcRevisionDraftContext==="function";
+    document.getElementById("saveOfferRevision").addEventListener("click", saveOfferRevision);
+    document.getElementById("viewOfferHistory").addEventListener("click", ()=>viewOfferHistory(false));
+    document.getElementById("viewHistoricalOffer").addEventListener("click", ()=>viewOfferHistory(true));
+    document.getElementById("startChangeMonitoring").addEventListener("click", ()=>startAccommodationMonitoring("CHANGE INPUT"));
     document.getElementById("newRequestDraft").addEventListener("click", startNewRequestDraft);
     document.getElementById("loadChangeDraft").addEventListener("click", loadSavedChangeDraft);
     document.getElementById("changeInput").addEventListener("click", navigateToChangeInput);
@@ -112,7 +118,7 @@ Office.onReady((info) => {
         .addEventListener("click", navigateToAccommodation);
 
     document.getElementById("startAccommodationMonitoring")
-        .addEventListener("click", startAccommodationMonitoring);
+        .addEventListener("click", ()=>startAccommodationMonitoring("OFFER INPUT"));
 
     document.getElementById("stopAccommodationMonitoring")
         .addEventListener("click", stopAccommodationMonitoring);
@@ -168,7 +174,7 @@ Office.onReady((info) => {
 
         "Project C initialized.\n\n" +
 
-        "Development version 0.4.1.1\n\n" +
+        "Development version 0.4.2\n\n" +
 
         "Workspace navigation is available.\n" +
 
@@ -181,6 +187,7 @@ Office.onReady((info) => {
         "Automatic event retry is ready.\n\n" +
 
         "Draft workspace: " + (PC_APP_STATE.draftWorkspaceAvailable ? "ready" : "unavailable") + "\n" +
+        "Offer revision module: " + (PC_APP_STATE.revisionAvailable ? "ready" : "unavailable") + "\n" +
         "Accommodation monitoring: OFF",
 
         "success"
@@ -220,13 +227,19 @@ function updateButtonStates() {
 
     const draftReady=accommodationAvailable && PC_APP_STATE.requestDatabaseAvailable && PC_APP_STATE.draftWorkspaceAvailable;
     const draftWritable=draftReady && !monitoringActive;
+    const revisionReady=draftReady&&PC_APP_STATE.revisionAvailable;
+    const onChange=monitoringActive&&PC_ACCOMMODATION_STATE.workspace==="CHANGE INPUT";
     const discard=document.getElementById("confirmDiscardOffer");
     const replace=document.getElementById("confirmReplaceChange");
     if(discard) discard.disabled=!draftWritable;
     if(replace) replace.disabled=!draftWritable;
     const enabledButtons = {
+        saveOfferRevision: revisionReady && !monitoringActive,
+        viewOfferHistory: revisionReady,
+        viewHistoricalOffer: revisionReady,
+        startChangeMonitoring: revisionReady && !monitoringActive,
         newRequestDraft: draftWritable && !!discard?.checked,
-        loadChangeDraft: draftWritable && !!replace?.checked,
+        loadChangeDraft: revisionReady && !monitoringActive && !!replace?.checked,
         changeInput: draftReady,
         showIdCounters: draftReady,
         updateIdCounter: draftWritable,
@@ -252,7 +265,7 @@ function updateButtonStates() {
         resumeRequestSave: accommodationAvailable && PC_APP_STATE.requestDatabaseAvailable && !monitoringActive,
         findSavedRequest: accommodationAvailable && PC_APP_STATE.requestDatabaseAvailable,
         validateAccommodation: accommodationAvailable,
-        addRoomLine: accommodationAvailable && monitoringActive,
+        addRoomLine: accommodationAvailable && monitoringActive && !onChange,
         applyRoomDefaults: accommodationAvailable && monitoringActive,
         resetPriceDefaults: accommodationAvailable && monitoringActive,
 
@@ -692,7 +705,7 @@ async function testAccommodationConfiguration() {
    START ACCOMMODATION MONITORING
    ========================================================= */
 
-async function startAccommodationMonitoring() {
+async function startAccommodationMonitoring(workspace="OFFER INPUT") {
 
     if (
         !PC_APP_STATE.validationAvailable ||
@@ -725,14 +738,14 @@ async function startAccommodationMonitoring() {
 
     try {
 
-        await startProjectCAccommodationEvents();
+        await startProjectCAccommodationEvents(workspace);
 
         setStatus(
 
             "ACCOMMODATION MONITORING STARTED\n\n" +
 
             "Workbook safety verification: PASSED\n\n" +
-
+            "Worksheet: " + workspace + "\n\n" +
             "Monitoring accommodation input fields:\n" +
 
             "- Room type\n" +
@@ -751,7 +764,7 @@ async function startAccommodationMonitoring() {
 
             pcFormatAccommodationCounters() +
 
-            "\n\nDependent dropdown, quantity and price automation: ENABLED",
+            (workspace==="CHANGE INPUT"?"\n\nExisting Quoted lines only. Saved selling prices remain locked unless explicitly reset.":"\n\nDependent dropdown, quantity and price automation: ENABLED"),
 
             "success"
         );
@@ -867,7 +880,7 @@ async function resetSelectedPriceDefaults() {
         const result=await pcResetSelectedPriceDefaults();
         if (!result) throw new Error("No accommodation row selected.");
         setStatus("PRICE DEFAULTS RESET\n\n"+pcFormatPricingRows(result.pricingRows)+
-            "\n\nSelected row only. All six price fields are now automatic. Quantity overrides preserved.",
+            (PC_ACCOMMODATION_STATE.workspace==="CHANGE INPUT"?"\n\nSelected quoted row refreshed from current prices. Selling prices will be protected on subsequent edits.":"\n\nSelected row only. All six price fields are now automatic. Quantity overrides preserved."),
             result.pricingRows.some(r=>r.warnings.length)?"":"success");
     } catch (error) {
         setStatus("PRICE RESET FAILED\n\n"+error.message+
@@ -896,7 +909,7 @@ async function addRoomLine() {
 async function runAccommodationValidation() {
     if (!beginOperation("Validating accommodation input...\n\nRead-only checks; please wait.")) return;
     try {
-        const result=await validateProjectCAccommodation();
+        const result=await Excel.run(async context=>{const active=context.workbook.worksheets.getActiveWorksheet();active.load("name");await context.sync();const verified=active.name==="CHANGE INPUT"?await pcRevisionDraftContext(context):await pcVerifyAccommodationWriteContext(context);const header=verified.table.getHeaderRowRange(),body=verified.table.getDataBodyRange();header.load("values");body.load("values,formulas,rowIndex");await context.sync();return pcValidateAccommodationSnapshot(verified.config,header.values[0],body.values,body.formulas,body.rowIndex+1);});
         const counts=pcAccommodationValidationCounts(result);
         setStatus(pcFormatAccommodationValidation(result),
             counts.error?"error":counts.incomplete||counts.review||!result.used?"":"success");
@@ -951,7 +964,7 @@ async function findSavedRequest() {
 }
 
 /* =========================================================
-   DRAFT WORKSPACE v0.4.1.1
+   DRAFT WORKSPACE v0.4.2
    ========================================================= */
 async function startNewRequestDraft(){
  const consent=document.getElementById("confirmDiscardOffer");
@@ -970,15 +983,15 @@ async function loadSavedChangeDraft(){
  try{
   const id=document.getElementById("lookupRequestID").value;
   const r=await pcOpenProjectCChangeDraft(id);
-  const report="CHANGE INPUT DRAFT LOADED AND VERIFIED\n\nRequest ID: "+r.id+"\nAccommodation lines: "+r.rooms+"\nWorksheet: "+(r.created?"Created":"Refreshed")+"\n\nSaved database records and OFFER INPUT unchanged. Quoted prices and manual benefits retained. Calculated suggestions use current tariffs.";
-  try{await pcActivateProjectCChangeDraft();setStatus(report+"\n\nNavigation: CHANGE INPUT activated.\n\nDraft only: revision saving and automatic monitoring in CHANGE INPUT are not enabled yet.","success");}
-  catch(navigationError){setStatus(report+"\n\nNavigation could not be verified. Select the CHANGE INPUT tab manually.\n"+navigationError.message+"\n\nDraft only: revision saving and automatic monitoring in CHANGE INPUT are not enabled yet.","");}
+  const report="CHANGE INPUT DRAFT LOADED AND VERIFIED\n\nRequest ID: "+r.id+"\nLoaded revision: R"+String(r.revisionNumber).padStart(2,"0")+"\nAccommodation lines: "+r.rooms+"\nWorksheet: "+(r.created?"Created":"Refreshed")+"\n\nSaved database records and OFFER INPUT unchanged. Quoted prices and manual benefits retained. Calculated suggestions use current tariffs.";
+  try{await pcActivateProjectCChangeDraft();setStatus(report+"\n\nNavigation: CHANGE INPUT activated.\n\nPending offer revisions can be saved after stopping accommodation monitoring.","success");}
+  catch(navigationError){setStatus(report+"\n\nNavigation could not be verified. Select the CHANGE INPUT tab manually.\n"+navigationError.message+"\n\nPending offer revisions can be saved after stopping accommodation monitoring.","");}
  }catch(error){setStatus("CHANGE INPUT LOAD NOT COMPLETED\n\n"+error.message+"\n\nInspect the draft worksheet before retrying. No saved records were modified.","error");}
  finally{endOperation();}
 }
 async function navigateToChangeInput(){
  if(!beginOperation("Opening CHANGE INPUT..."))return;
- try{await pcActivateProjectCChangeDraft();setStatus("CHANGE INPUT opened.\n\nThis is a draft; revision saving is not enabled yet.","success");}
+ try{await pcActivateProjectCChangeDraft();setStatus("CHANGE INPUT opened.\n\nEdit quoted room lines, then stop monitoring before saving the revision.","success");}
  catch(error){setStatus(error.message,"error");}finally{endOperation();}
 }
 async function showIdCounters(){
@@ -990,4 +1003,15 @@ async function updateIdCounter(){
  try{const p=await pcUpdateProjectCIDCounter(document.getElementById("counterCode").value,document.getElementById("counterNumber").value);
   setStatus("ID COUNTER VERIFIED\n\nSalesperson: "+p.code+"\nPrevious configured counter: "+p.old+"\nLast issued: "+p.number+"\nNext ID: "+p.next+"\n\nNo commercial ID issued.","success");
  }catch(error){setStatus("ID COUNTER UPDATE NOT COMPLETED\n\n"+error.message,"error");}finally{endOperation();}
+}
+
+async function saveOfferRevision(){
+ if(!PC_APP_STATE.revisionAvailable||PC_ACCOMMODATION_STATE.eventRegistration||!beginOperation("Saving the pending offer revision...\n\nVerifying the previous version and preparing recovery journal."))return;
+ try{const r=await pcSaveProjectCOfferRevision();setStatus(pcFormatOfferRevisionSave(r),"success");}
+ catch(error){setStatus("OFFER REVISION NOT COMPLETED\n\n"+error.message,"error");}finally{endOperation();}
+}
+async function viewOfferHistory(historical){
+ if(!PC_APP_STATE.revisionAvailable||!beginOperation("Reading verified offer history..."))return;
+ try{const id=document.getElementById("lookupRequestID").value,revision=historical?document.getElementById("historicalRevision").value:"";if(historical&&!revision.trim())throw Error("Enter a historical revision reference such as R01.");setStatus(await pcViewProjectCOfferHistory(id,revision),"success");}
+ catch(error){setStatus("OFFER HISTORY UNAVAILABLE\n\n"+error.message,"error");}finally{endOperation();}
 }

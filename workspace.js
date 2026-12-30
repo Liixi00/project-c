@@ -2,7 +2,8 @@
    No database record is changed by a workspace operation. */
 const PC_WORKSPACE_HEADERS = ["Line","Scenario","Record stage","Room type","Bed configuration","Occupancy","Room quantity","Arrival date","Departure date","Rate basis","Line status","Room nights","Quantity type","Min. room quantity","Max. room quantity","Date flexibility","Adults per room","Children per room","Extra beds per room","Paying BF guests per room","Complimentary rooms","Complimentary BF rooms","Complimentary extra bed rooms","Taxable guests per room","Room notes","Rate year","Season","Rate bracket","Suggested RO rate","Quoted RO rate","Breakfast rate","Extra bed rate","Accommodation VAT","Breakfast VAT","City tax rate","Nights","Total guests","Accommodation revenue","Breakfast revenue","Extra bed revenue","Total gross revenue","Total net revenue","Total city tax","Component key","Room line key","Default tracking","Rate tracking"];
 const PC_CHANGE_TITLE="CHANGE INPUT";
-const PC_CHANGE_LABEL="PROJECT C — Revision draft (saving not yet enabled)";
+const PC_CHANGE_LEGACY_LABEL="PROJECT C — Revision draft (saving not yet enabled)";
+const PC_CHANGE_LABEL="PROJECT C — Offer revision draft";
 const PC_CHANGE_TABLE="tblChangeInputRooms";
 const PC_DRAFT_TEXT_MERGES={RequestID:["D9:F9",1,3],Salesperson:["D10:F10",1,3],RequestType:["D11:F11",1,3],Status:["D14:F14",1,3],ClientName:["J9:M9",1,4],ClientType:["J10:M10",1,4],GroupName:["J11:M11",1,4],ContactName:["J12:M12",1,4],ContactEmail:["J13:M13",1,4],ContactPhone:["J14:M14",1,4],Country:["J15:M15",1,4],GeneralNotes:["B18:M20",3,12]};
 const PC_ROOM_DRAFT_FIELDS={"Bed configuration":"BedConfiguration","Occupancy":"Occupancy","Room quantity":"RoomQuantity","Arrival date":"ArrivalDate","Departure date":"DepartureDate","Quantity type":"QuantityType","Min. room quantity":"MinRoomQuantity","Max. room quantity":"MaxRoomQuantity","Date flexibility":"DateFlexibility","Adults per room":"AdultsPerRoom","Children per room":"ChildrenPerRoom","Extra beds per room":"ExtraBedsPerRoom","Paying BF guests per room":"BreakfastPayingGuestsPerRoom","Complimentary rooms":"ComplimentaryRooms","Complimentary BF rooms":"ComplimentaryBreakfastRooms","Complimentary extra bed rooms":"ComplimentaryExtraBedRooms","Taxable guests per room":"TaxableGuestsPerRoom","Room notes":"RoomNotes","Quoted RO rate":"QuotedRORate","Breakfast rate":"BreakfastRate","Extra bed rate":"ExtraBedRate","Accommodation VAT":"AccommodationVATRate","Breakfast VAT":"BreakfastVATRate","City tax rate":"CityTaxRate","Component key":"ComponentKey","Room line key":"RoomLineKey","Default tracking":"DefaultTracking","Rate tracking":"RateTracking"};
@@ -255,11 +256,12 @@ async function pcOpenProjectCChangeDraft(id){
   }else{
    await pcWorkspaceStep("Verify existing CHANGE INPUT identity",async()=>{
    const title=sheet.getRange("B2"),label=sheet.getRange("B4");title.load("values");label.load("values");sheet.tables.load("items/name");await context.sync();
-   if(title.values[0][0]!==PC_CHANGE_TITLE||label.values[0][0]!==PC_CHANGE_LABEL||sheet.tables.items.length!==1||sheet.tables.items[0].name!==PC_CHANGE_TABLE)throw Error("Existing CHANGE INPUT is not recognized as a Project C revision draft. No content overwritten.");
+   if(title.values[0][0]!==PC_CHANGE_TITLE||![PC_CHANGE_LABEL,PC_CHANGE_LEGACY_LABEL].includes(label.values[0][0])||sheet.tables.items.length!==1||sheet.tables.items[0].name!==PC_CHANGE_TABLE)throw Error("Existing CHANGE INPUT is not recognized as a Project C revision draft. No content overwritten.");
    table=sheet.tables.items[0];
    });
   }
   const verified={sheet,table,config:source.config};
+  if(typeof pcRevisionSetMarker==="function"){await pcWorkspaceStep("Invalidate prior draft revision marker",()=>pcRevisionSetMarker(context,sheet,"LOADING",0));}
   const template=original.template.map(pcWorkspaceTranslateFormula);
   let snap=await pcWorkspaceStep("Read CHANGE INPUT layout",()=>pcWorkspaceSnapshot(verified,context));
   // Copied formulas may be renamed differently by Excel; derive the authoritative template from OFFER INPUT.
@@ -269,7 +271,10 @@ async function pcOpenProjectCChangeDraft(id){
   // Verify original worksheet input/formulas are unchanged (formula results may recalculate).
   const after=await pcWorkspaceStep("Verify OFFER INPUT unchanged",()=>pcWorkspaceSnapshot(source,context));
   if(after.count!==original.count||!pcDbSame(after.form,original.form)||!pcSameRoomRows(after.values,after.formulas,original.values,original.formulas))throw Error("Original OFFER INPUT changed during load. Review the workbook before continuing.");
-  return {id:data.request.RequestID,rooms:draft.rows.length,created};
+  if(typeof pcRevisionSetMarker==="function"){
+   await pcWorkspaceStep("Attach verified revision marker",async()=>{if(!pcDbIsUuid(data.revisionToken)||!Number.isSafeInteger(data.revisionNumber))throw Error("The saved revision reference is missing.");await pcRevisionSetMarker(context,sheet,data.revisionToken,data.revisionNumber);sheet.getRange("B4").values=[[PC_CHANGE_LABEL]];await context.sync();});
+  }
+  return {id:data.request.RequestID,rooms:draft.rows.length,created,revisionNumber:data.revisionNumber||1};
  });
 }
 async function pcWorkspaceReadCounters(context){

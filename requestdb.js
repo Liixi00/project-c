@@ -893,6 +893,10 @@ async function pcResumeProjectCRequestSave(){
   if(pending.length!==1)throw Error("Multiple uncommitted journals found; manual review required.");
   const j=pending[0];let plan;
   try{plan=JSON.parse(j.PayloadJSON);}catch(_){throw Error("Uncommitted journal is unreadable. Do not create a new request.");}
+  if(plan?.v===2){
+   if(typeof pcRevisionExecutePlan!=="function")throw Error("Offer revision module is not loaded. Do not retry until it is available.");
+   await pcRevisionExecutePlan(context,plan);return {revision:plan,markerUpdated:false};
+  }
   pcDbValidatePlan(plan);
   if(j.SaveToken!==plan.saveToken||j.RequestKey!==plan.request.RequestKey||j.RequestID!==plan.request.RequestID)
    throw Error("Journal identity does not match the saved payload.");
@@ -901,6 +905,7 @@ async function pcResumeProjectCRequestSave(){
  });
 }
 async function pcFindProjectCSavedRequest(id){
+ if(typeof pcRevisionFindSavedRequest==="function")return await pcRevisionFindSavedRequest(id);
  return await Excel.run(async context=>{
   await pcVerifyAccommodationWriteContext(context);
   const db=await pcDbReadReady(context),key=pcDbCode(id);
@@ -930,6 +935,7 @@ async function pcFindProjectCSavedRequest(id){
 }
 function pcDbDateText(n){return pcValidStayDate(n)?new Date(Date.UTC(1899,11,30)+n*86400000).toISOString().slice(0,10):"(unknown)";}
 function pcFormatRequestSave(result) {
+ if(result.revision&&typeof pcFormatOfferRevisionSave==="function")return pcFormatOfferRevisionSave(result);
  const p=result.plan,a=p.assessment||{};
  return "REQUEST SAVED AND VERIFIED\n\nRequest ID: "+p.request.RequestID+"\nArrangement: A01\nScenarios: "+p.scenarios.length+
   "\nAccommodation lines: "+p.rooms.length+"\nStatus: Offer/Pending\n\nIncomplete items at save: "+(a.incomplete||0)+
@@ -937,7 +943,7 @@ function pcFormatRequestSave(result) {
   "\nNo legacy calendar rows modified. This is a new pending request, not a confirmed commitment.";
 }
 function pcFormatSavedRequest(data){
- const r=data.request,lines=["SAVED REQUEST — "+r.RequestID,"","Status: "+r.StatusCode,
+ const r=data.request,lines=["SAVED REQUEST — "+r.RequestID,"",...(data.revisionNumber?["Offer revision: R"+String(data.revisionNumber).padStart(2,"0")]:[]),"Status: "+r.StatusCode,
   "Salesperson: "+r.SalespersonCode,"Client: "+(r.ClientName||"(not supplied)"),"Group: "+(r.GroupName||"(not supplied)"),
   "Request type: "+r.RequestTypeCode,"Request date: "+pcDbDateText(r.RequestDate),"Offer date: "+pcDbDateText(r.OfferDate),
   "Contact: "+(r.ContactName||"(not supplied)"),"Email: "+(r.ContactEmail||"(not supplied)"),

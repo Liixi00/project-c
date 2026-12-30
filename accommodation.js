@@ -18,6 +18,7 @@ const PC_ACCOMMODATION_RETRY = {
 const PC_ACCOMMODATION_STATE = {
 
     eventRegistration: null,
+    workspace: "OFFER INPUT",
 
     eventProcessing: false,
 
@@ -275,7 +276,14 @@ function pcFormatAccommodationLastError() {
    REGISTER WORKSHEET CHANGE EVENT
    ========================================================= */
 
-async function startProjectCAccommodationEvents() {
+async function pcVerifyAccommodationMonitorContext(context){
+    if(PC_ACCOMMODATION_STATE.workspace==="CHANGE INPUT"){
+        if(typeof pcRevisionDraftContext!=="function")throw Error("Revision module unavailable.");
+        return await pcRevisionDraftContext(context);
+    }
+    return await pcVerifyAccommodationWriteContext(context);
+}
+async function startProjectCAccommodationEvents(workspace="OFFER INPUT") {
 
     const state = PC_ACCOMMODATION_STATE;
 
@@ -284,6 +292,8 @@ async function startProjectCAccommodationEvents() {
         return;
     }
 
+    if(!["OFFER INPUT","CHANGE INPUT"].includes(workspace))throw Error("Unknown monitoring worksheet.");
+    state.workspace=workspace;
     pcResetAccommodationSession();
 
     state.acceptingEvents = true;
@@ -293,7 +303,7 @@ async function startProjectCAccommodationEvents() {
         await Excel.run(async (context) => {
 
             const verified =
-                await pcVerifyAccommodationWriteContext(
+                await pcVerifyAccommodationMonitorContext(
                     context
                 );
 
@@ -301,7 +311,8 @@ async function startProjectCAccommodationEvents() {
             const body = verified.table.getDataBodyRange();
             body.load("address");
             await context.sync();
-            await pcReconcileAccommodationAndPricing(context, verified, body);
+            if(verified.changeDraft) await pcReconcileChangeDraft(context,verified,body);
+            else await pcReconcileAccommodationAndPricing(context, verified, body);
 
             const registration =
                 verified.sheet.onChanged.add(
@@ -318,6 +329,7 @@ async function startProjectCAccommodationEvents() {
         state.acceptingEvents = false;
 
         state.eventQueue = [];
+        state.workspace="OFFER INPUT";
 
         throw error;
     }
@@ -361,6 +373,7 @@ async function stopProjectCAccommodationEvents() {
     state.eventRegistration = null;
 
     await pcProcessAccommodationQueue(true);
+    state.workspace="OFFER INPUT";
 }
 
 
@@ -597,10 +610,11 @@ async function pcReadAccommodationEvent(event) {
     return await Excel.run(async (context) => {
 
         const verified =
-            await pcVerifyAccommodationWriteContext(
+            await pcVerifyAccommodationMonitorContext(
                 context
             );
 
+        if(verified.changeDraft)return await pcReconcileChangeDraft(context,verified,verified.sheet.getRange(event.address));
         return await pcReconcileAccommodationAndPricing(context, verified,
             verified.sheet.getRange(event.address));
     });
@@ -804,14 +818,14 @@ async function pcReconcileAccommodationRange(context, verified, changedRange, re
 // Only reset a single explicitly selected data row; never an entire table.
 async function pcResetSelectedRoomDefaults() {
     return await Excel.run(async context=>{
-        const verified = await pcVerifyAccommodationWriteContext(context);
+        const verified = await pcVerifyAccommodationMonitorContext(context);
         const sheet = context.workbook.worksheets.getActiveWorksheet();
         const selected = context.workbook.getSelectedRange();
         sheet.load("name");
         selected.load("rowCount");
         await context.sync();
-        if (sheet.name!=="OFFER INPUT" || selected.rowCount!==1) {
-            throw new Error("Select a cell in one accommodation data row on OFFER INPUT.");
+        if (sheet.name!==PC_ACCOMMODATION_STATE.workspace || selected.rowCount!==1) {
+            throw new Error("Select a cell in one accommodation data row on the monitored worksheet.");
         }
         const body = verified.table.getDataBodyRange();
         const intersection = selected.getIntersectionOrNullObject(body);
@@ -820,6 +834,7 @@ async function pcResetSelectedRoomDefaults() {
         intersection.load("rowIndex");
         body.load("rowIndex");
         await context.sync();
+        if(verified.changeDraft) await pcRevisionAssertQuotedSelected(context,verified,selected);
         // Reconcile the full selected row, even if the selected cell is a formula column.
         const row = body.getRow(intersection.rowIndex-body.rowIndex);
         const result = await pcReconcileAccommodationRange(context,verified,row,true);
@@ -1087,7 +1102,8 @@ async function pcReconcileRoomPricing(context,verified,changedRange,reset=false,
     await context.sync();
     if (reset && selected.rowCount!==1) throw new Error("Select exactly one accommodation data row.");
     const initialRowIndex=body.rowIndex, initialCount=body.rowCount;
-    const rows=reset?[selected.rowIndex-initialRowIndex]:Array.from({length:initialCount},(_,i)=>i);
+    let rows=reset?[selected.rowIndex-initialRowIndex]:Array.from({length:initialCount},(_,i)=>i);
+    if(verified.changeDraft){rows=rows.filter(i=>i>=0&&i<initialCount&&pcRevisionIsQuotedRow(headers,body.values[i]));if(reset&&!rows.length)throw Error("Select an existing Quoted room line. Original Requested lines are protected.");}
     if (rows.some(i=>i<0 || i>=initialCount)) throw new Error("Pricing row alignment failed.");
     const snapshots=[];
     const plans=[];
@@ -1107,7 +1123,8 @@ async function pcReconcileRoomPricing(context,verified,changedRange,reset=false,
             }
         }
         snapshots.push({i,input,formulas});
-        const result=pcResolveRoomPrices(verified.config,input,reset);
+        const priceInput=verified.changeDraft&&!reset?pcRevisionProtectPriceInput(input):input;
+        const result=pcResolveRoomPrices(verified.config,priceInput,reset);
         const desired=[...result.next,result.tracking];
         writeFields.forEach((name,j)=>{
             if (desired[j]!==input[name]) plans.push({i,c:headers.indexOf(name),value:desired[j]});
@@ -1150,14 +1167,15 @@ async function pcReconcileAccommodationAndPricing(context,verified,changedRange)
 
 async function pcResetSelectedPriceDefaults() {
     return await Excel.run(async context=>{
-        const verified=await pcVerifyAccommodationWriteContext(context);
+        const verified=await pcVerifyAccommodationMonitorContext(context);
         const sheet=context.workbook.worksheets.getActiveWorksheet();
         const selected=context.workbook.getSelectedRange();
         sheet.load("name");
         selected.load("rowCount");
         await context.sync();
-        if (sheet.name!=="OFFER INPUT" || selected.rowCount!==1)
-            throw new Error("Select one accommodation data row on OFFER INPUT.");
+        if (sheet.name!==PC_ACCOMMODATION_STATE.workspace || selected.rowCount!==1)
+            throw new Error("Select one accommodation data row on the monitored worksheet.");
+        if(verified.changeDraft) await pcRevisionAssertQuotedSelected(context,verified,selected);
         return await pcReconcileRoomPricing(context,verified,selected,true,true);
     });
 }
@@ -1293,6 +1311,7 @@ function pcSameRoomRows(values,formulas,originalValues,originalFormulas) {
 }
 
 async function pcAddProjectCRoomLine() {
+    if(PC_ACCOMMODATION_STATE.workspace==="CHANGE INPUT")throw Error("Adding room lines to a saved revision is not enabled yet.");
     if (!Office.context.requirements.isSetSupported("ExcelApi","1.13")) {
         throw new Error("Add Room Line requires ExcelApi 1.13 or later.");
     }
