@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.3.7
+   Version 0.3.8
    ========================================================= */
 
 const PC_APP_STATE = {
@@ -58,7 +58,8 @@ Office.onReady((info) => {
         typeof pcFormatAccommodationCounters === "function" &&
         typeof pcFormatAccommodationLastError === "function" &&
         typeof pcResetSelectedRoomDefaults === "function" &&
-        typeof pcResetSelectedPriceDefaults === "function";
+        typeof pcResetSelectedPriceDefaults === "function" &&
+        typeof pcAddProjectCRoomLine === "function";
 
 
     document.getElementById("testConnection")
@@ -86,6 +87,8 @@ Office.onReady((info) => {
         .addEventListener("click", stopAccommodationMonitoring);
 
 
+    document.getElementById("addRoomLine")
+        .addEventListener("click", addRoomLine);
     document.getElementById("applyRoomDefaults")
         .addEventListener("click", resetSelectedRoomDefaults);
     document.getElementById("resetPriceDefaults")
@@ -132,7 +135,7 @@ Office.onReady((info) => {
 
         "Project C initialized.\n\n" +
 
-        "Development version 0.3.7\n\n" +
+        "Development version 0.3.8\n\n" +
 
         "Workspace navigation is available.\n" +
 
@@ -199,6 +202,7 @@ function updateButtonStates() {
             workspaceAvailable &&
             PC_APP_STATE.configurationAvailable,
 
+        addRoomLine: accommodationAvailable && monitoringActive,
         applyRoomDefaults: accommodationAvailable && monitoringActive,
         resetPriceDefaults: accommodationAvailable && monitoringActive,
 
@@ -233,7 +237,6 @@ function updateButtonStates() {
         "navEvents",
         "navServices",
         "navSummary",
-        "addRoomLine",
         "validateAccommodation"
     ];
 
@@ -821,5 +824,22 @@ async function resetSelectedPriceDefaults() {
     } catch (error) {
         setStatus("PRICE RESET FAILED\n\n"+error.message+
             "\n\nIf a write was interrupted, review the selected row before retrying.","error");
+    } finally { endOperation(); }
+}
+
+
+async function addRoomLine() {
+    if (!PC_ACCOMMODATION_STATE.eventRegistration ||
+        !beginOperation("Adding a room line...\n\nChecking the next worksheet row and existing formulas.")) return;
+    try {
+        const result=await pcAddProjectCRoomLine();
+        setStatus("ROOM LINE ADDED\n\n"+
+            "Worksheet row: "+result.worksheetRow+"\n"+
+            "Room input rows: "+result.rows+"\n"+
+            "Scenario: "+result.scenario+"\n"+
+            "Record stage: "+result.stage+
+            "\n\nExisting formulas and room lines verified. New room type selected for input.","success");
+    } catch (error) {
+        setStatus("ADD ROOM LINE FAILED\n\n"+(error.message||String(error)),"error");
     } finally { endOperation(); }
 }

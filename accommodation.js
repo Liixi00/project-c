@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Accommodation Module
-   Version 0.3.7
+   Version 0.3.8
    ========================================================= */
 
 const PC_ACCOMMODATION_RETRY = {
@@ -1171,4 +1171,276 @@ function pcFormatPricingRows(rows) {
                     ? value.toFixed(2)+" EUR" : String(value);
             return name+": "+display+(row.manual[i]?" (manual)":" (auto)");
         }).join("\n")+(row.warnings.length?"\nReview: "+row.warnings.join(" "):"")).join("\n\n");
+}
+
+
+/* =========================================================
+   ADD ROOM LINE
+   Expand only into an empty adjacent row. Never insert or
+   shift existing sheet cells. Never copy old input values,
+   commercial IDs, negotiated prices, or ownership records.
+   ========================================================= */
+
+const PC_LINE_INHERITED_FIELDS = [
+    "Scenario", "Record stage", "Arrival date", "Departure date", "Rate basis"
+];
+const PC_LINE_REQUIRED_HEADERS = [
+    "Line", "Component key", "Room line key", ...PC_LINE_INHERITED_FIELDS,
+    ...PC_MONITORED_FIELDS, ...PC_PRICING_FIELDS
+];
+function pcIsFormula(value) {
+    return typeof value==="string" && value.startsWith("=");
+}
+function pcIsBlankCell(value,formula) {
+    return pcBlank(value) && pcBlank(formula);
+}
+function pcLineNumber(value) {
+    if (typeof value==="string" && /^\d+$/.test(value.trim())) value=Number(value);
+    return Number.isSafeInteger(value) && value>0 ? value : 0;
+}
+
+// Translate ordinary relative A1 row references in validation formulas.
+// Quoted literals/sheet names and structured-reference brackets are preserved.
+// List literals and numeric constants are never translated.
+function pcShiftValidationFormula(formula,delta) {
+    if (typeof formula!=="string" || delta===0) return formula;
+    const tokens=formula.split(/("(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\])/g);
+    return tokens.map((token,i)=>{
+        if (i%2===1) return token;
+        return token.replace(/(^|[^A-Za-z0-9_.$])((?:\$)?[A-Za-z]{1,3})(\$?)([1-9][0-9]*)(?![A-Za-z0-9_.\[(])/g,
+            (match,prefix,col,absolute,row)=>{
+                let column=0;
+                for (const ch of col.replace("$","").toUpperCase()) column=column*26+ch.charCodeAt(0)-64;
+                const number=Number(row);
+                if (column>16384 || number>1048576 || absolute) return match;
+                const next=number+delta;
+                if (next<1 || next>1048576) throw new Error("Cannot translate a validation reference into the new room row.");
+                return prefix+col+next;
+            });
+    }).join("");
+}
+function pcCopyValidationRule(rule,delta) {
+    if (!rule || typeof rule!=="object") return null;
+    const allowed=["custom","date","decimal","list","textLength","time","wholeNumber"];
+    const keys=allowed.filter(key=>rule[key] && typeof rule[key]==="object");
+    if (!keys.length) return null;
+    if (keys.length!==1) throw new Error("Ambiguous room-line validation rule.");
+    const key=keys[0];
+    const payload={...rule[key]};
+    for (const name of ["formula","formula1","formula2"]) {
+        if (typeof payload[name]==="string")
+            payload[name]=pcShiftValidationFormula(payload[name],delta);
+    }
+    if (key==="list" && typeof payload.source==="string" &&
+        (payload.source.startsWith("=") || (/[!:]/.test(payload.source) && !payload.source.includes(",")))) {
+        payload.source=pcShiftValidationFormula(payload.source,delta);
+    }
+    return {[key]:payload};
+}
+
+// Build a pure plan before a structural edit, using the existing calculated
+// columns as the authoritative template. Every existing row must agree.
+function pcBuildRoomLinePlan(headers,values,formulas,sourceIndex) {
+    if (!values.length || values.length!==formulas.length || sourceIndex<0 ||
+        sourceIndex>=values.length || new Set(headers).size!==headers.length ||
+        values.some(r=>r.length!==headers.length) || formulas.some(r=>r.length!==headers.length)) {
+        throw new Error("Invalid accommodation table or row alignment.");
+    }
+    for (const name of new Set(PC_LINE_REQUIRED_HEADERS)) {
+        if (!headers.includes(name)) throw new Error("Missing room-line column: "+name);
+    }
+    const source=values[sourceIndex], sourceFormula=formulas[sourceIndex];
+    const template=sourceFormula.map(value=>pcIsFormula(value)?value:null);
+    // The verified schema has 13 calculated columns. Line number can also be
+    // calculated in a customized development workbook.
+    if (template.filter(Boolean).length<13 ||
+        PC_PRICING_FORMULAS.some(name=>!template[headers.indexOf(name)])) {
+        throw new Error("The existing room line is missing required calculated formulas.");
+    }
+    const editable=new Set([
+        ...PC_MONITORED_FIELDS,...PC_PRICING_INPUTS.filter(name=>!PC_PRICING_FORMULAS.includes(name)),
+        ...PC_PRICE_FIELDS,PC_RATE_TRACKING,"Component key","Room line key"
+    ]);
+    for (let c=0;c<headers.length;c++) {
+        if (template[c] && editable.has(headers[c])) {
+            throw new Error("Unexpected formula in editable column: "+headers[c]);
+        }
+        for (const row of formulas) {
+            if (template[c] ? row[c]!==template[c] : pcIsFormula(row[c])) {
+                throw new Error("Existing room-line formulas are inconsistent in "+headers[c]+".");
+            }
+        }
+    }
+    const initial=Array(headers.length).fill("");
+    for (const name of PC_LINE_INHERITED_FIELDS) {
+        const c=headers.indexOf(name);
+        if (!template[c]) initial[c]=source[c]??"";
+    }
+    if (pcBlank(initial[headers.indexOf("Scenario")])) initial[headers.indexOf("Scenario")]="S01";
+    if (pcBlank(initial[headers.indexOf("Record stage")])) initial[headers.indexOf("Record stage")]="Quoted";
+    const line=headers.indexOf("Line");
+    if (!template[line]) {
+        initial[line]=Math.max(values.length,...values.map(r=>pcLineNumber(r[line])))+1;
+    }
+    return {template,initial};
+}
+
+function pcSameRoomRows(values,formulas,originalValues,originalFormulas) {
+    return originalValues.every((row,r)=>row.every((value,c)=>
+        pcIsFormula(originalFormulas[r][c])
+            ? formulas[r]?.[c]===originalFormulas[r][c]
+            : !pcIsFormula(formulas[r]?.[c]) && values[r]?.[c]===value));
+}
+
+async function pcAddProjectCRoomLine() {
+    if (!Office.context.requirements.isSetSupported("ExcelApi","1.13")) {
+        throw new Error("Add Room Line requires ExcelApi 1.13 or later.");
+    }
+    let resized=false;
+    try {
+        return await Excel.run(async context=>{
+            const verified=await pcVerifyAccommodationWriteContext(context);
+            const {sheet,table}=verified;
+            const activeSheet=context.workbook.worksheets.getActiveWorksheet();
+            const selected=context.workbook.getSelectedRange();
+            activeSheet.load("name");
+            selected.load("rowCount");
+            table.load("showTotals");
+            const tableRange=table.getRange();
+            tableRange.load("rowIndex,columnIndex,rowCount,columnCount");
+            const body=table.getDataBodyRange();
+            const header=table.getHeaderRowRange();
+            header.load("values");
+            body.load("rowIndex,columnIndex,rowCount,columnCount,values,formulas,formulasR1C1");
+            await context.sync();
+            if (activeSheet.name!=="OFFER INPUT" || selected.rowCount!==1)
+                throw new Error("Select a cell in one existing accommodation data row on OFFER INPUT.");
+            if (table.showTotals) throw new Error("The accommodation table totals row must be disabled before adding lines.");
+            if (body.rowCount<1 || tableRange.rowCount!==body.rowCount+1 ||
+                body.rowIndex!==tableRange.rowIndex+1 || body.columnIndex!==tableRange.columnIndex ||
+                body.columnCount!==tableRange.columnCount) {
+                throw new Error("Accommodation table geometry is not supported.");
+            }
+            const intersection=selected.getIntersectionOrNullObject(body);
+            await context.sync();
+            if (intersection.isNullObject) throw new Error("Select a cell in an existing accommodation data row.");
+            intersection.load("rowIndex");
+            await context.sync();
+            const sourceIndex=intersection.rowIndex-body.rowIndex;
+            const rowCount=body.rowCount, columnCount=body.columnCount;
+            const originalRow=body.rowIndex, originalColumn=body.columnIndex;
+            const headers=header.values[0].slice();
+            const originalValues=body.values.map(row=>row.slice());
+            const originalFormulas=body.formulasR1C1.map(row=>row.slice());
+            const plan=pcBuildRoomLinePlan(headers,originalValues,originalFormulas,sourceIndex);
+            const destination=sheet.getRangeByIndexes(originalRow+rowCount,originalColumn,1,columnCount);
+            destination.load("values,formulas,address");
+            const merged=destination.getMergedAreasOrNullObject();
+            const sourceRow=body.getRow(sourceIndex);
+            const validationSources=[];
+            for (let c=0;c<columnCount;c++) {
+                if (plan.template[c] || ["Bed configuration","Occupancy",PC_DEFAULT_TRACKING,PC_RATE_TRACKING,
+                    "Component key","Room line key"].includes(headers[c])) continue;
+                const dv=sourceRow.getCell(0,c).dataValidation;
+                dv.load("rule,ignoreBlanks,errorAlert,prompt");
+                validationSources.push({c,dv});
+            }
+            await context.sync();
+            if (!merged.isNullObject || destination.values[0].some((v,c)=>!pcIsBlankCell(v,destination.formulas[0][c]))) {
+                throw new Error("The row below tblInputRooms is not empty or contains merged cells. No row was inserted or shifted.");
+            }
+            const validationPlans=validationSources.map(({c,dv})=>({
+                c,rule:pcCopyValidationRule(dv.rule,rowCount-sourceIndex),
+                ignoreBlanks:dv.ignoreBlanks,errorAlert:dv.errorAlert,prompt:dv.prompt
+            }));
+            // One fresh preflight immediately before resize.
+            header.load("values");
+            body.load("values,formulasR1C1,rowIndex,columnIndex,rowCount,columnCount");
+            destination.load("values,formulas");
+            await context.sync();
+            if (body.rowCount!==rowCount || body.columnCount!==columnCount ||
+                body.rowIndex!==originalRow || body.columnIndex!==originalColumn ||
+                JSON.stringify(header.values[0])!==JSON.stringify(headers) ||
+                !pcSameRoomRows(body.values,body.formulasR1C1,originalValues,originalFormulas) ||
+                destination.values[0].some((v,c)=>!pcIsBlankCell(v,destination.formulas[0][c]))) {
+                throw new Error("The accommodation table changed during verification. Please retry.");
+            }
+            // Resize into a verified empty row. No worksheet row insertion.
+            const expanded=sheet.getRangeByIndexes(tableRange.rowIndex,originalColumn,tableRange.rowCount+1,columnCount);
+            resized=true;
+            table.resize(expanded);
+            await context.sync();
+            const newBody=table.getDataBodyRange();
+            newBody.load("values,formulasR1C1,rowCount,rowIndex,columnIndex,columnCount");
+            await context.sync();
+            if (newBody.rowCount!==rowCount+1 || newBody.rowIndex!==originalRow ||
+                newBody.columnIndex!==originalColumn || newBody.columnCount!==columnCount ||
+                !pcSameRoomRows(newBody.values,newBody.formulasR1C1,originalValues,originalFormulas)) {
+                throw new Error("Table expansion could not be verified; review existing rows before retrying.");
+            }
+            const newRow=newBody.getRow(rowCount);
+            // Do not write over any unexpected data Excel populated during resize.
+            for (let c=0;c<columnCount;c++) {
+                const f=newBody.formulasR1C1[rowCount][c],v=newBody.values[rowCount][c];
+                if (pcIsFormula(f)) {
+                    if (!plan.template[c] || f!==plan.template[c])
+                        throw new Error("Unexpected formula in new room-line column "+headers[c]+".");
+                } else if (!pcIsBlankCell(v,f)) {
+                    throw new Error("Unexpected value in the new room line: "+headers[c]+".");
+                }
+            }
+            // Native formats only, never copy the source row's values.
+            newRow.copyFrom(newBody.getRow(sourceIndex),"Formats");
+            for (let c=0;c<columnCount;c++) {
+                const cell=newRow.getCell(0,c);
+                if (plan.template[c]) {
+                    if (newBody.formulasR1C1[rowCount][c]!==plan.template[c])
+                        cell.formulasR1C1=[[plan.template[c]]];
+                } else if (!pcBlank(plan.initial[c])) {
+                    cell.values=[[plan.initial[c]]];
+                }
+            }
+            for (const p of validationPlans) {
+                const dv=newRow.getCell(0,p.c).dataValidation;
+                // Ensure that the actual source validation is preserved, rather than
+                // trusting automatic Excel table propagation.
+                if (p.rule) {
+                    dv.rule=p.rule;
+                    if (typeof p.ignoreBlanks==="boolean") dv.ignoreBlanks=p.ignoreBlanks;
+                    if (p.errorAlert) dv.errorAlert=p.errorAlert;
+                    if (p.prompt) dv.prompt=p.prompt;
+                } else {
+                    dv.clear();
+                }
+            }
+            await context.sync();
+            newBody.load("values,formulasR1C1,rowCount");
+            await context.sync();
+            if (newBody.rowCount!==rowCount+1 ||
+                !pcSameRoomRows(newBody.values,newBody.formulasR1C1,originalValues,originalFormulas)) {
+                throw new Error("Existing room lines changed unexpectedly; review the workbook.");
+            }
+            for (let c=0;c<columnCount;c++) {
+                const value=newBody.values[rowCount][c],formula=newBody.formulasR1C1[rowCount][c];
+                if (plan.template[c] ? formula!==plan.template[c] : pcIsFormula(formula) || value!==plan.initial[c]) {
+                    throw new Error("New room line failed verification in "+headers[c]+".");
+                }
+            }
+            // Normal automation initializes dependent dropdowns and independent
+            // tracking records; existing rows keep their manual overrides.
+            await pcReconcileAccommodationAndPricing(context,verified,newRow);
+            newRow.getCell(0,headers.indexOf("Room type")).select();
+            await context.sync();
+            return {worksheetRow:originalRow+rowCount+1,rows:rowCount+1,
+                line:plan.initial[headers.indexOf("Line")],
+                scenario:plan.initial[headers.indexOf("Scenario")],
+                stage:plan.initial[headers.indexOf("Record stage")]};
+        });
+    } catch (error) {
+        if (resized) {
+            throw new Error((error.message||String(error))+
+                "\n\nTable expansion may already have occurred. Inspect the new row before pressing Add Room Line again.");
+        }
+        throw error;
+    }
 }
