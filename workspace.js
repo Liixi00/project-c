@@ -1,4 +1,4 @@
-/* PROJECT C — Draft workspace and ID administration v0.4.1.
+/* PROJECT C — Draft workspace and ID administration v0.4.1.1.
    No database record is changed by a workspace operation. */
 const PC_WORKSPACE_HEADERS = ["Line","Scenario","Record stage","Room type","Bed configuration","Occupancy","Room quantity","Arrival date","Departure date","Rate basis","Line status","Room nights","Quantity type","Min. room quantity","Max. room quantity","Date flexibility","Adults per room","Children per room","Extra beds per room","Paying BF guests per room","Complimentary rooms","Complimentary BF rooms","Complimentary extra bed rooms","Taxable guests per room","Room notes","Rate year","Season","Rate bracket","Suggested RO rate","Quoted RO rate","Breakfast rate","Extra bed rate","Accommodation VAT","Breakfast VAT","City tax rate","Nights","Total guests","Accommodation revenue","Breakfast revenue","Extra bed revenue","Total gross revenue","Total net revenue","Total city tax","Component key","Room line key","Default tracking","Rate tracking"];
 const PC_CHANGE_TITLE="CHANGE INPUT";
@@ -119,6 +119,74 @@ async function pcWorkspaceWriteDraft(context,verified,snapshot,form,rows,templat
  sheet.activate();sheet.getRange("D10").select();await context.sync();
  return {rows:count};
 }
+// Stage-specific diagnostics: intentionally omit Office.js statement/value
+// traces because the form may contain private customer details.
+function pcWorkspaceDiagnostic(stage,error){
+ const message=error?.message||String(error),code=error?.code||"",location=error?.debugInfo?.errorLocation||"";
+ return Error("Step: "+stage+"\n"+message+(code?"\nExcel error code: "+code:"")+(location?"\nExcel operation: "+location:""));
+}
+async function pcWorkspaceStep(stage,fn){try{return await fn();}catch(error){throw pcWorkspaceDiagnostic(stage,error);}}
+function pcWorkspaceTextSensitive(value){
+ return typeof value==="string"&&value!==""&&(/^[+@=-]/.test(value)||/^[0-9][0-9.,:/ -]*$/.test(value));
+}
+// Do not reapply a 2-D number-format matrix to a merged input. Only the
+// anchor of a genuinely text-sensitive cell may need a text format.
+async function pcWorkspaceSetChangeFields(context,snap,form){
+ const changed=snap.fields.filter(f=>snap.form[f.name]!==form[f.name]);
+ for(const f of changed)if(!["RequestDate","OfferDate"].includes(f.name)&&pcWorkspaceTextSensitive(form[f.name]))f.cell.load("numberFormat");
+ await context.sync();
+ for(const f of changed)if(!["RequestDate","OfferDate"].includes(f.name)&&pcWorkspaceTextSensitive(form[f.name])&&f.cell.numberFormat[0][0]!=="@")f.cell.numberFormat=[["@"]];
+ await context.sync();
+ for(const f of changed)f.cell.values=[[form[f.name]]];
+ await context.sync();
+}
+async function pcWorkspaceWriteChangeDraft(context,verified,snapshot,form,rows,template){
+ const {table,config}=verified,count=snapshot.count;
+ const latest=await pcWorkspaceStep("Preflight existing draft values",()=>pcWorkspaceSnapshot(verified,context));
+ if(latest.count!==count||!pcDbSame(latest.form,snapshot.form)||!pcSameRoomRows(latest.values,latest.formulas,snapshot.values,snapshot.formulas))throw Error("The form changed during preparation. Retry after finishing your edits.");
+ const expected=pcWorkspaceColumnData(snapshot.headers,template,rows,count);
+ const padded=pcWorkspaceRoomRows(count).map((blank,i)=>rows[i]||blank);
+ const dependent=pcWorkspaceDependentPlans(latest.body,snapshot.headers,padded,config);
+ await pcWorkspaceStep("Write client and request information",()=>pcWorkspaceSetChangeFields(context,latest,form));
+ // Excel's copied table already has the desired formats. Leave those alone.
+ // Write only columns whose input values actually differ from the saved plan.
+ await pcWorkspaceStep("Write accommodation input values",async()=>{
+  for(let c=0;c<snapshot.headers.length;c++)if(!template[c]&&expected[c].some((v,r)=>v[0]!==pcDbNorm(latest.values[r][c])))table.columns.getItem(snapshot.headers[c]).getDataBodyRange().values=expected[c];
+  await context.sync();
+ });
+ // Most copied formulas already refer to the renamed change table. They
+ // must not be rewritten as a whole-column R1C1 array unnecessarily.
+ for(let c=0;c<snapshot.headers.length;c++)if(template[c]){
+  const different=latest.formulas.map((r,i)=>r[c]!==template[c]?i:-1).filter(i=>i>=0);
+  if(different.length)await pcWorkspaceStep("Repair calculated formula: "+snapshot.headers[c],async()=>{
+   for(const r of different)latest.body.getCell(r,c).formulasR1C1=[[template[c]]];
+   await context.sync();
+  });
+ }
+ await pcWorkspaceStep("Read dependent dropdowns",async()=>{for(const p of dependent)p.dv.load("rule,ignoreBlanks,errorAlert");await context.sync();});
+ const changedRules=dependent.filter(p=>!pcWorkspaceSameDependentRule(p.dv.rule,p.rule)||p.dv.ignoreBlanks!==true||!p.dv.errorAlert?.showAlert||String(p.dv.errorAlert.style).toLowerCase()!=="stop");
+ if(changedRules.length)await pcWorkspaceStep("Update dependent dropdowns",async()=>{pcWorkspaceApplyDependentRules(changedRules);await context.sync();});
+ await pcWorkspaceStep("Verify dependent dropdowns",async()=>{
+  for(const p of dependent)p.dv.load("rule,ignoreBlanks");await context.sync();
+  for(const p of dependent)if(!pcWorkspaceSameDependentRule(p.dv.rule,p.rule)||p.dv.ignoreBlanks!==true)throw Error("Dependent dropdown verification failed: "+p.name+" row "+p.row);
+ });
+ await pcWorkspaceStep("Verify all loaded request and room values",async()=>{
+  const check=await pcWorkspaceSnapshot(verified,context);pcWorkspaceVerifyData(check,form,expected,template);
+ });
+ return {rows:count};
+}
+async function pcActivateProjectCChangeDraft(){
+ return await pcWorkspaceStep("Activate CHANGE INPUT worksheet",()=>Excel.run(async context=>{
+  const sheet=context.workbook.worksheets.getItemOrNullObject(PC_CHANGE_TITLE);await context.sync();
+  if(sheet.isNullObject)throw Error("Load a saved request using the Request Database section first.");
+  // Activation is intentionally isolated from data writes and does not rely
+  // on selecting a merged range, which is not supported on every Excel host.
+  sheet.activate();await context.sync();
+  const active=context.workbook.worksheets.getActiveWorksheet();active.load("name");await context.sync();
+  if(active.name!==PC_CHANGE_TITLE)throw Error("Excel did not activate CHANGE INPUT. Select its worksheet tab manually.");
+  return true;
+ }));
+}
 async function pcWorkspaceNoPending(context){
  const db=await pcDbReadReady(context);
  if(pcDbRecords(db.tblSaveJournal).some(j=>j.State!=="COMMITTED"))throw Error("An interrupted save exists. Resume Interrupted Save before changing the draft.");
@@ -164,15 +232,16 @@ async function pcWorkspaceExpandChangeTable(context,verified,required,template){
 async function pcOpenProjectCChangeDraft(id){
  if(PC_ACCOMMODATION_STATE.eventRegistration)throw Error("Stop accommodation monitoring first.");
  // This verifier reads the committed database independently. No DB writes.
- const data=await pcFindProjectCSavedRequest(id);
+ const data=await pcWorkspaceStep("Read committed request",()=>pcFindProjectCSavedRequest(id));
  return await Excel.run(async context=>{
-  const source=await pcVerifyAccommodationWriteContext(context);await pcWorkspaceNoPending(context);
-  const original=await pcWorkspaceSnapshot(source,context),lookups=await pcDbReadLookups(context);
-  const draft=pcWorkspaceBuildDraft(data,source.config,lookups);
+  const source=await pcWorkspaceStep("Verify workbook and OFFER INPUT",()=>pcVerifyAccommodationWriteContext(context));await pcWorkspaceStep("Check save journal",()=>pcWorkspaceNoPending(context));
+  const original=await pcWorkspaceStep("Read OFFER INPUT formulas and data",()=>pcWorkspaceSnapshot(source,context)),lookups=await pcWorkspaceStep("Read configuration lookups",()=>pcDbReadLookups(context));
+  const draft=await pcWorkspaceStep("Map saved request to draft",()=>pcWorkspaceBuildDraft(data,source.config,lookups));
   if(draft.rows.length>500)throw Error("Too many saved room lines for the draft.");
   let sheet=context.workbook.worksheets.getItemOrNullObject(PC_CHANGE_TITLE),created=false;
-  await context.sync();let table;
+  await pcWorkspaceStep("Locate CHANGE INPUT",()=>context.sync());let table;
   if(sheet.isNullObject){
+   await pcWorkspaceStep("Create and label CHANGE INPUT",async()=>{
    if(!Office.context.requirements.isSetSupported("ExcelApi","1.7"))throw Error("Copying the form requires ExcelApi 1.7 or later.");
    source.sheet.tables.load("items/name");await context.sync();
    if(source.sheet.tables.items.length!==1)throw Error("OFFER INPUT contains unexpected tables. No sheet copied.");
@@ -182,20 +251,23 @@ async function pcOpenProjectCChangeDraft(id){
    table=sheet.tables.items[0];table.name=PC_CHANGE_TABLE;
    sheet.getRange("B2").values=[[PC_CHANGE_TITLE]];sheet.getRange("B4").values=[[PC_CHANGE_LABEL]];
    await context.sync();created=true;
+   });
   }else{
+   await pcWorkspaceStep("Verify existing CHANGE INPUT identity",async()=>{
    const title=sheet.getRange("B2"),label=sheet.getRange("B4");title.load("values");label.load("values");sheet.tables.load("items/name");await context.sync();
    if(title.values[0][0]!==PC_CHANGE_TITLE||label.values[0][0]!==PC_CHANGE_LABEL||sheet.tables.items.length!==1||sheet.tables.items[0].name!==PC_CHANGE_TABLE)throw Error("Existing CHANGE INPUT is not recognized as a Project C revision draft. No content overwritten.");
    table=sheet.tables.items[0];
+   });
   }
   const verified={sheet,table,config:source.config};
   const template=original.template.map(pcWorkspaceTranslateFormula);
-  let snap=await pcWorkspaceSnapshot(verified,context);
+  let snap=await pcWorkspaceStep("Read CHANGE INPUT layout",()=>pcWorkspaceSnapshot(verified,context));
   // Copied formulas may be renamed differently by Excel; derive the authoritative template from OFFER INPUT.
   if(snap.template.some((f,i)=>Boolean(f)!==Boolean(template[i])))throw Error("The copied draft formula layout does not match OFFER INPUT.");
-  snap=await pcWorkspaceExpandChangeTable(context,verified,Math.max(draft.rows.length,1),snap.template);
-  await pcWorkspaceWriteDraft(context,verified,snap,draft.form,draft.rows,template,true);
+  snap=await pcWorkspaceStep("Check draft room-line capacity",()=>pcWorkspaceExpandChangeTable(context,verified,Math.max(draft.rows.length,1),snap.template));
+  await pcWorkspaceWriteChangeDraft(context,verified,snap,draft.form,draft.rows,template);
   // Verify original worksheet input/formulas are unchanged (formula results may recalculate).
-  const after=await pcWorkspaceSnapshot(source,context);
+  const after=await pcWorkspaceStep("Verify OFFER INPUT unchanged",()=>pcWorkspaceSnapshot(source,context));
   if(after.count!==original.count||!pcDbSame(after.form,original.form)||!pcSameRoomRows(after.values,after.formulas,original.values,original.formulas))throw Error("Original OFFER INPUT changed during load. Review the workbook before continuing.");
   return {id:data.request.RequestID,rooms:draft.rows.length,created};
  });

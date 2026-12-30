@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.4.1
+   Version 0.4.1.1
    ========================================================= */
 
 const PC_APP_STATE = {
@@ -74,6 +74,7 @@ Office.onReady((info) => {
     PC_APP_STATE.draftWorkspaceAvailable =
         typeof pcStartProjectCNewDraft === "function" &&
         typeof pcOpenProjectCChangeDraft === "function" &&
+        typeof pcActivateProjectCChangeDraft === "function" &&
         typeof pcShowProjectCIDCounters === "function" &&
         typeof pcUpdateProjectCIDCounter === "function";
     document.getElementById("newRequestDraft").addEventListener("click", startNewRequestDraft);
@@ -167,7 +168,7 @@ Office.onReady((info) => {
 
         "Project C initialized.\n\n" +
 
-        "Development version 0.4.1\n\n" +
+        "Development version 0.4.1.1\n\n" +
 
         "Workspace navigation is available.\n" +
 
@@ -950,7 +951,7 @@ async function findSavedRequest() {
 }
 
 /* =========================================================
-   DRAFT WORKSPACE v0.4.1
+   DRAFT WORKSPACE v0.4.1.1
    ========================================================= */
 async function startNewRequestDraft(){
  const consent=document.getElementById("confirmDiscardOffer");
@@ -969,17 +970,15 @@ async function loadSavedChangeDraft(){
  try{
   const id=document.getElementById("lookupRequestID").value;
   const r=await pcOpenProjectCChangeDraft(id);
-  setStatus("CHANGE INPUT DRAFT LOADED\n\nRequest ID: "+r.id+"\nAccommodation lines: "+r.rooms+"\nWorksheet: "+(r.created?"Created":"Refreshed")+"\n\nSaved database records and OFFER INPUT unchanged. Quoted prices and manual benefits retained. Calculated suggestions use current tariffs.\n\nDraft only: revision saving and automatic monitoring in CHANGE INPUT are not enabled yet.","success");
+  const report="CHANGE INPUT DRAFT LOADED AND VERIFIED\n\nRequest ID: "+r.id+"\nAccommodation lines: "+r.rooms+"\nWorksheet: "+(r.created?"Created":"Refreshed")+"\n\nSaved database records and OFFER INPUT unchanged. Quoted prices and manual benefits retained. Calculated suggestions use current tariffs.";
+  try{await pcActivateProjectCChangeDraft();setStatus(report+"\n\nNavigation: CHANGE INPUT activated.\n\nDraft only: revision saving and automatic monitoring in CHANGE INPUT are not enabled yet.","success");}
+  catch(navigationError){setStatus(report+"\n\nNavigation could not be verified. Select the CHANGE INPUT tab manually.\n"+navigationError.message+"\n\nDraft only: revision saving and automatic monitoring in CHANGE INPUT are not enabled yet.","");}
  }catch(error){setStatus("CHANGE INPUT LOAD NOT COMPLETED\n\n"+error.message+"\n\nInspect the draft worksheet before retrying. No saved records were modified.","error");}
  finally{endOperation();}
 }
 async function navigateToChangeInput(){
  if(!beginOperation("Opening CHANGE INPUT..."))return;
- try{await Excel.run(async context=>{
-  const sheet=context.workbook.worksheets.getItemOrNullObject("CHANGE INPUT");await context.sync();
-  if(sheet.isNullObject)throw Error("Load a saved request using the Request Database section first.");
-  sheet.activate();sheet.getRange("B2").select();await context.sync();
- });setStatus("CHANGE INPUT opened.\n\nThis is a draft; revision saving is not enabled yet.","success");}
+ try{await pcActivateProjectCChangeDraft();setStatus("CHANGE INPUT opened.\n\nThis is a draft; revision saving is not enabled yet.","success");}
  catch(error){setStatus(error.message,"error");}finally{endOperation();}
 }
 async function showIdCounters(){
