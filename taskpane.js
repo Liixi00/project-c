@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.3.6
+   Version 0.3.7
    ========================================================= */
 
 const PC_APP_STATE = {
@@ -57,7 +57,8 @@ Office.onReady((info) => {
         typeof pcProcessAccommodationQueue === "function" &&
         typeof pcFormatAccommodationCounters === "function" &&
         typeof pcFormatAccommodationLastError === "function" &&
-        typeof pcResetSelectedRoomDefaults === "function";
+        typeof pcResetSelectedRoomDefaults === "function" &&
+        typeof pcResetSelectedPriceDefaults === "function";
 
 
     document.getElementById("testConnection")
@@ -87,6 +88,8 @@ Office.onReady((info) => {
 
     document.getElementById("applyRoomDefaults")
         .addEventListener("click", resetSelectedRoomDefaults);
+    document.getElementById("resetPriceDefaults")
+        .addEventListener("click", resetSelectedPriceDefaults);
 
     updateButtonStates();
 
@@ -129,7 +132,7 @@ Office.onReady((info) => {
 
         "Project C initialized.\n\n" +
 
-        "Development version 0.3.6\n\n" +
+        "Development version 0.3.7\n\n" +
 
         "Workspace navigation is available.\n" +
 
@@ -197,6 +200,7 @@ function updateButtonStates() {
             PC_APP_STATE.configurationAvailable,
 
         applyRoomDefaults: accommodationAvailable && monitoringActive,
+        resetPriceDefaults: accommodationAvailable && monitoringActive,
 
         startAccommodationMonitoring:
             accommodationAvailable &&
@@ -685,7 +689,8 @@ async function startAccommodationMonitoring() {
             "- Bed configuration\n" +
 
             "- Occupancy, room quantity and rate basis\n" +
-            "- Eight editable quantity defaults\n\n" +
+            "- Eight editable quantity defaults\n" +
+            "- Dates and six editable pricing defaults\n\n" +
 
             "Accommodation monitoring: ON\n\n" +
 
@@ -695,7 +700,7 @@ async function startAccommodationMonitoring() {
 
             pcFormatAccommodationCounters() +
 
-            "\n\nDependent dropdown and quantity automation: ENABLED",
+            "\n\nDependent dropdown, quantity and price automation: ENABLED",
 
             "success"
         );
@@ -710,7 +715,7 @@ async function startAccommodationMonitoring() {
 
             "\n\nMonitoring could not be started." +
 
-            "\nStartup may have partially modified dependent fields or quantity defaults.",
+            "\nStartup may have partially modified dropdown, quantity or pricing defaults.",
 
             "error"
         );
@@ -799,6 +804,22 @@ async function resetSelectedRoomDefaults() {
             "\n\nSelected row only. All eight quantity fields are now automatic.","success");
     } catch (error) {
         setStatus("RESET FAILED\n\n"+error.message+
+            "\n\nIf a write was interrupted, review the selected row before retrying.","error");
+    } finally { endOperation(); }
+}
+
+
+async function resetSelectedPriceDefaults() {
+    if (!PC_ACCOMMODATION_STATE.eventRegistration ||
+        !beginOperation("Resetting pricing defaults for the selected room line...")) return;
+    try {
+        const result=await pcResetSelectedPriceDefaults();
+        if (!result) throw new Error("No accommodation row selected.");
+        setStatus("PRICE DEFAULTS RESET\n\n"+pcFormatPricingRows(result.pricingRows)+
+            "\n\nSelected row only. All six price fields are now automatic. Quantity overrides preserved.",
+            result.pricingRows.some(r=>r.warnings.length)?"":"success");
+    } catch (error) {
+        setStatus("PRICE RESET FAILED\n\n"+error.message+
             "\n\nIf a write was interrupted, review the selected row before retrying.","error");
     } finally { endOperation(); }
 }

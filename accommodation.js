@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Accommodation Module
-   Version 0.3.6
+   Version 0.3.7
    ========================================================= */
 
 const PC_ACCOMMODATION_RETRY = {
@@ -101,7 +101,7 @@ async function pcVerifyAccommodationWriteContext(context) {
 
     await context.sync();
 
-    const requiredHeaders = PC_MONITORED_FIELDS;
+    const requiredHeaders = [...new Set([...PC_MONITORED_FIELDS,...PC_PRICING_FIELDS])];
 
     const actualHeaders = headers.values[0];
 
@@ -301,7 +301,7 @@ async function startProjectCAccommodationEvents() {
             const body = verified.table.getDataBodyRange();
             body.load("address");
             await context.sync();
-            await pcReconcileAccommodationRange(context, verified, body);
+            await pcReconcileAccommodationAndPricing(context, verified, body);
 
             const registration =
                 verified.sheet.onChanged.add(
@@ -601,7 +601,7 @@ async function pcReadAccommodationEvent(event) {
                 context
             );
 
-        return await pcReconcileAccommodationRange(context, verified,
+        return await pcReconcileAccommodationAndPricing(context, verified,
             verified.sheet.getRange(event.address));
     });
 }
@@ -822,7 +822,9 @@ async function pcResetSelectedRoomDefaults() {
         await context.sync();
         // Reconcile the full selected row, even if the selected cell is a formula column.
         const row = body.getRow(intersection.rowIndex-body.rowIndex);
-        return await pcReconcileAccommodationRange(context,verified,row,true);
+        const result = await pcReconcileAccommodationRange(context,verified,row,true);
+        await pcReconcileRoomPricing(context,verified,row,false,true);
+        return result;
     });
 }
 
@@ -906,10 +908,11 @@ function pcReportAccommodationEvent(event, result) {
 
         rowReport + "\n\nQUANTITY DEFAULTS\n\n" +
         pcFormatQuantityRows(result.reconciledRows) +
+        (result.pricingRows?.length ? "\n\nPRICE DEFAULTS\n\n" + pcFormatPricingRows(result.pricingRows) : "") +
 
         pcFormatAccommodationLastError() +
 
-        "\n\nDependent dropdown and quantity reconciliation completed.",
+        "\n\nDependent dropdown, quantity and pricing reconciliation completed.",
 
         state.processingErrors > 0
             ? "error"
@@ -934,4 +937,238 @@ function pcAccommodationDisplayValue(value) {
     }
 
     return String(value);
+}
+
+/* =========================================================
+   PRICING DEFAULTS
+   Existing calculated table columns are read-only.
+   Separate ownership records keep quantity defaults unchanged.
+   ========================================================= */
+
+const PC_PRICE_FIELDS = [
+    "Quoted RO rate", "Breakfast rate", "Extra bed rate",
+    "Accommodation VAT", "Breakfast VAT", "City tax rate"
+];
+const PC_RATE_TRACKING = "Rate tracking";
+const PC_PRICING_FORMULAS = [
+    "Room nights", "Rate year", "Season", "Rate bracket", "Suggested RO rate"
+];
+const PC_PRICING_INPUTS = [
+    "Room type", "Scenario", "Record stage", "Room quantity",
+    "Arrival date", "Departure date", "Rate basis", "Occupancy",
+    "Complimentary rooms", ...PC_PRICING_FORMULAS
+];
+const PC_PRICING_FIELDS = [...new Set([...PC_PRICING_INPUTS, ...PC_PRICE_FIELDS, PC_RATE_TRACKING])];
+
+function pcValidMoney(value,max=Infinity) {
+    return typeof value==="number" && Number.isFinite(value) && value>=0 && value<=max;
+}
+function pcPriceYear(value) {
+    if (typeof value==="string" && /^\d{4}$/.test(value.trim())) value=Number(value);
+    return Number.isInteger(value) && value>=1900 && value<=9999 ? value : null;
+}
+function pcPriceKey(value) {
+    return pcConfigCode(value).replace(/[^A-Z0-9]/g,"");
+}
+function pcNonErrorText(value) {
+    return typeof value==="string" && value.trim()!=="" && !value.startsWith("#")
+        || typeof value==="number" && Number.isFinite(value);
+}
+
+function pcReadRateTracking(raw) {
+    if (pcBlank(raw)) return null;
+    let data;
+    try { data=JSON.parse(raw); } catch (_) {
+        throw new Error("Invalid Rate tracking value; price automation blocked.");
+    }
+    if (!data || data.v!==1 || !Array.isArray(data.fields) ||
+        data.fields.length!==PC_PRICE_FIELDS.length ||
+        data.fields.some(f=>!f || typeof f.manual!=="boolean" ||
+            !Object.prototype.hasOwnProperty.call(f,"last") ||
+            !["string","number","boolean"].includes(typeof f.last))) {
+        throw new Error("Unrecognized Rate tracking format; price automation blocked.");
+    }
+    return data.fields;
+}
+
+// No extra-bed price is guessed for an unknown year or an ambiguous supplement.
+function pcExtraBedPrice(config,year) {
+    if (year===null) return {value:"",warning:""};
+    const matches=config.roomSupplements.filter(r=>{
+        const code=pcPriceKey(r.SupplementCode);
+        const name=pcPriceKey(r.SupplementName);
+        return pcPriceYear(r.RateYear)===year &&
+            (["EXTRABED","EXB","EB"].includes(code) || name.startsWith("EXTRABED"));
+    });
+    if (matches.length!==1 || !pcValidMoney(matches[0].Price)) {
+        return {value:"",warning:"Extra bed supplement for "+year+" is missing, ambiguous or invalid."};
+    }
+    return {value:matches[0].Price,warning:""};
+}
+
+function pcResolveRoomPrices(config,input,reset=false) {
+    const current=PC_PRICE_FIELDS.map(name=>input[name]??"");
+    const previous=pcReadRateTracking(input[PC_RATE_TRACKING]);
+    const manual=current.map((value,i)=>reset ? false : previous
+        ? previous[i].manual || value!==previous[i].last
+        : !pcBlank(value));
+    const room=config.roomTypes.find(r=>pcConfigCode(r.RoomName)===pcConfigCode(input["Room type"]));
+    const year=pcPriceYear(input["Rate year"]);
+    const start=input["Arrival date"], end=input["Departure date"];
+    const quantity=input["Room quantity"], nights=input["Room nights"];
+    const suggested=input["Suggested RO rate"];
+    const validStay=Boolean(room && year!==null &&
+        typeof start==="number" && Number.isFinite(start) && start>0 &&
+        typeof end==="number" && Number.isFinite(end) && end>start &&
+        Number.isSafeInteger(quantity) && quantity>0 &&
+        Number.isSafeInteger(nights) && nights>0 &&
+        pcNonErrorText(input["Season"]) && pcNonErrorText(input["Rate bracket"]));
+    const extra=room ? pcExtraBedPrice(config,year) : {value:"",warning:""};
+    const vat=config.vatRates.REDUCED;
+    const financial=config.financial;
+    const suggestions=[
+        validStay && pcValidMoney(suggested) && suggested>0 ? suggested : "",
+        room && pcValidMoney(financial.breakfastPrice) ? financial.breakfastPrice : "",
+        extra.value,
+        room && pcValidMoney(vat,1) ? vat : "",
+        room && pcValidMoney(vat,1) ? vat : "",
+        room && pcValidMoney(financial.cityTaxEUR) ? financial.cityTaxEUR : ""
+    ];
+    const next=current.map((value,i)=>manual[i]?value:suggestions[i]);
+    const warnings=[];
+    if (room && !manual[0] && validStay && (!pcValidMoney(suggested) || suggested===0))
+        warnings.push("Suggested RO rate unavailable or invalid; review the tariff formula.");
+    if (extra.warning && !manual[2]) warnings.push(extra.warning);
+    if (manual.some((m,i)=>m && !pcBlank(next[i]) && !pcValidMoney(next[i],i===3||i===4?1:Infinity)))
+        warnings.push("A manual price or VAT value is invalid. Review before using this quote.");
+    const emptyRow=["Room type","Room quantity","Arrival date","Departure date","Rate basis","Occupancy"]
+        .every(name=>pcBlank(input[name])) && next.every(pcBlank) && current.every(pcBlank);
+    const tracking=emptyRow?"":JSON.stringify({
+        v:1,fields:next.map((value,i)=>({manual:manual[i],last:value}))
+    });
+    if (emptyRow) manual.fill(false);
+    return {next,manual,tracking,warnings};
+}
+
+function pcVerifyPricingPolicy(config) {
+    if (pcConfigCode(config.financial.currency)!=="EUR" || !config.financial.pricesIncludeVAT) {
+        throw new Error("Pricing currently requires EUR and VAT-inclusive tariffs. No automatic pricing changes made.");
+    }
+}
+
+// Read the calculated results only after quantity/dropdown changes have synced.
+// Because a room-night bracket can depend on other lines, a normal pricing
+// reconciliation checks all existing accommodation table rows. Reset is limited
+// to the explicitly selected row.
+async function pcReconcileRoomPricing(context,verified,changedRange,reset=false,force=false) {
+    const table=verified.table;
+    const fields=PC_PRICING_FIELDS;
+    const header=table.getHeaderRowRange();
+    header.load("values");
+    const ranges=fields.map(name=>table.columns.getItem(name).getDataBodyRange());
+    const intersections=ranges.map(range=>changedRange.getIntersectionOrNullObject(range));
+    await context.sync();
+    const affectedFields=fields.filter((name,i)=>!intersections[i].isNullObject);
+    if (!force && !affectedFields.length) return null;
+    pcVerifyPricingPolicy(verified.config);
+    const headers=header.values[0];
+    const indexes=fields.map(name=>headers.indexOf(name));
+    if (indexes.some(i=>i<0)) throw new Error("Pricing field alignment failed.");
+    const body=table.getDataBodyRange();
+    const selected=changedRange.getIntersectionOrNullObject(body);
+    await context.sync();
+    if (reset) {
+        if (selected.isNullObject) throw new Error("Select an accommodation data row.");
+        selected.load("rowIndex,rowCount");
+    }
+    // Dirty calculation only; does not change calculation mode or formulas.
+    context.application.calculate("Recalculate");
+    body.load("values,formulas,rowIndex,rowCount");
+    await context.sync();
+    if (reset && selected.rowCount!==1) throw new Error("Select exactly one accommodation data row.");
+    const initialRowIndex=body.rowIndex, initialCount=body.rowCount;
+    const rows=reset?[selected.rowIndex-initialRowIndex]:Array.from({length:initialCount},(_,i)=>i);
+    if (rows.some(i=>i<0 || i>=initialCount)) throw new Error("Pricing row alignment failed.");
+    const snapshots=[];
+    const plans=[];
+    const pricingRows=[];
+    const writeFields=[...PC_PRICE_FIELDS,PC_RATE_TRACKING];
+    for (const i of rows) {
+        const input=Object.fromEntries(fields.map((name,j)=>[name,body.values[i][indexes[j]]]));
+        const formulas=Object.fromEntries(fields.map((name,j)=>[name,body.formulas[i][indexes[j]]]));
+        for (const name of PC_PRICING_FORMULAS) {
+            if (typeof formulas[name]!=="string" || !formulas[name].startsWith("=")) {
+                throw new Error("Missing required formula in "+name+" on row "+(initialRowIndex+i+1)+". Automatic pricing blocked.");
+            }
+        }
+        for (const name of writeFields) {
+            if (typeof formulas[name]==="string" && formulas[name].startsWith("=")) {
+                throw new Error("Formula in editable price field "+name+" on row "+(initialRowIndex+i+1)+". Automatic pricing blocked.");
+            }
+        }
+        snapshots.push({i,input,formulas});
+        const result=pcResolveRoomPrices(verified.config,input,reset);
+        const desired=[...result.next,result.tracking];
+        writeFields.forEach((name,j)=>{
+            if (desired[j]!==input[name]) plans.push({i,c:headers.indexOf(name),value:desired[j]});
+        });
+        pricingRows.push({worksheetRow:initialRowIndex+i+1,prices:result.next,
+            manual:result.manual,warnings:result.warnings});
+    }
+    if (plans.length) {
+        // Re-read every source and destination; never overwrite a detected
+        // concurrent edit or use an out-of-date formula result.
+        header.load("values");
+        body.load("values,formulas,rowIndex,rowCount");
+        await context.sync();
+        const conflict=body.rowIndex!==initialRowIndex || body.rowCount!==initialCount ||
+            JSON.stringify(header.values[0])!==JSON.stringify(headers) ||
+            snapshots.some(({i,input,formulas})=>fields.some((name,j)=>
+                body.values[i][indexes[j]]!==input[name] || body.formulas[i][indexes[j]]!==formulas[name]));
+        if (conflict) {
+            const error=new Error("Accommodation price inputs changed during preflight; retrying.");
+            error.code="PC_INPUT_CHANGED";
+            throw error;
+        }
+        for (const p of plans) body.getCell(p.i,p.c).values=[[p.value]];
+        await context.sync();
+        PC_ACCOMMODATION_STATE.automaticWrites++;
+    }
+    return {affectedFields,pricingRows};
+}
+
+async function pcReconcileAccommodationAndPricing(context,verified,changedRange) {
+    const quantities=await pcReconcileAccommodationRange(context,verified,changedRange);
+    const pricing=await pcReconcileRoomPricing(context,verified,changedRange,false,Boolean(quantities));
+    if (!quantities && !pricing) return null;
+    return {
+        affectedFields:[...new Set([...(quantities?.affectedFields??[]),...(pricing?.affectedFields??[])])],
+        reconciledRows:quantities?.reconciledRows??[],
+        pricingRows:pricing?.pricingRows??[]
+    };
+}
+
+async function pcResetSelectedPriceDefaults() {
+    return await Excel.run(async context=>{
+        const verified=await pcVerifyAccommodationWriteContext(context);
+        const sheet=context.workbook.worksheets.getActiveWorksheet();
+        const selected=context.workbook.getSelectedRange();
+        sheet.load("name");
+        selected.load("rowCount");
+        await context.sync();
+        if (sheet.name!=="OFFER INPUT" || selected.rowCount!==1)
+            throw new Error("Select one accommodation data row on OFFER INPUT.");
+        return await pcReconcileRoomPricing(context,verified,selected,true,true);
+    });
+}
+
+function pcFormatPricingRows(rows) {
+    return rows.map(row=>"Row "+row.worksheetRow+"\n"+
+        PC_PRICE_FIELDS.map((name,i)=>{
+            const value=row.prices[i];
+            const display=pcBlank(value)?"(blank)":(i===3||i===4)&&pcValidMoney(value,1)
+                ? (value*100).toFixed(2)+"%" : pcValidMoney(value)
+                    ? value.toFixed(2)+" EUR" : String(value);
+            return name+": "+display+(row.manual[i]?" (manual)":" (auto)");
+        }).join("\n")+(row.warnings.length?"\nReview: "+row.warnings.join(" "):"")).join("\n\n");
 }
