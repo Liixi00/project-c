@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.4.0
+   Version 0.4.1
    ========================================================= */
 
 const PC_APP_STATE = {
@@ -16,6 +16,7 @@ const PC_APP_STATE = {
     accommodationAvailable: false,
 
     requestDatabaseAvailable: false,
+    draftWorkspaceAvailable: false,
     busy: false
 };
 
@@ -70,6 +71,18 @@ Office.onReady((info) => {
         typeof pcSaveProjectCNewRequest === "function" &&
         typeof pcResumeProjectCRequestSave === "function" &&
         typeof pcFindProjectCSavedRequest === "function";
+    PC_APP_STATE.draftWorkspaceAvailable =
+        typeof pcStartProjectCNewDraft === "function" &&
+        typeof pcOpenProjectCChangeDraft === "function" &&
+        typeof pcShowProjectCIDCounters === "function" &&
+        typeof pcUpdateProjectCIDCounter === "function";
+    document.getElementById("newRequestDraft").addEventListener("click", startNewRequestDraft);
+    document.getElementById("loadChangeDraft").addEventListener("click", loadSavedChangeDraft);
+    document.getElementById("changeInput").addEventListener("click", navigateToChangeInput);
+    document.getElementById("showIdCounters").addEventListener("click", showIdCounters);
+    document.getElementById("updateIdCounter").addEventListener("click", updateIdCounter);
+    document.getElementById("confirmDiscardOffer").addEventListener("change", updateButtonStates);
+    document.getElementById("confirmReplaceChange").addEventListener("change", updateButtonStates);
     document.getElementById("prepareRequestDatabase")
         .addEventListener("click", prepareRequestDatabase);
     document.getElementById("saveNewRequest")
@@ -154,7 +167,7 @@ Office.onReady((info) => {
 
         "Project C initialized.\n\n" +
 
-        "Development version 0.4.0\n\n" +
+        "Development version 0.4.1\n\n" +
 
         "Workspace navigation is available.\n" +
 
@@ -166,6 +179,7 @@ Office.onReady((info) => {
 
         "Automatic event retry is ready.\n\n" +
 
+        "Draft workspace: " + (PC_APP_STATE.draftWorkspaceAvailable ? "ready" : "unavailable") + "\n" +
         "Accommodation monitoring: OFF",
 
         "success"
@@ -203,7 +217,18 @@ function updateButtonStates() {
             PC_ACCOMMODATION_STATE.eventRegistration
         );
 
+    const draftReady=accommodationAvailable && PC_APP_STATE.requestDatabaseAvailable && PC_APP_STATE.draftWorkspaceAvailable;
+    const draftWritable=draftReady && !monitoringActive;
+    const discard=document.getElementById("confirmDiscardOffer");
+    const replace=document.getElementById("confirmReplaceChange");
+    if(discard) discard.disabled=!draftWritable;
+    if(replace) replace.disabled=!draftWritable;
     const enabledButtons = {
+        newRequestDraft: draftWritable && !!discard?.checked,
+        loadChangeDraft: draftWritable && !!replace?.checked,
+        changeInput: draftReady,
+        showIdCounters: draftReady,
+        updateIdCounter: draftWritable,
 
         offerInput: workspaceAvailable,
 
@@ -253,7 +278,6 @@ function updateButtonStates() {
 
     const pendingButtons = [
 
-        "changeInput",
         "offerCalculator",
         "refreshCalendars",
         "generateReports",
@@ -923,4 +947,48 @@ async function findSavedRequest() {
         setStatus(pcFormatSavedRequest(result),"success");
     } catch(error) {setStatus("REQUEST LOOKUP\n\n"+error.message,"error");}
     finally {endOperation();}
+}
+
+/* =========================================================
+   DRAFT WORKSPACE v0.4.1
+   ========================================================= */
+async function startNewRequestDraft(){
+ const consent=document.getElementById("confirmDiscardOffer");
+ if(!consent.checked || PC_ACCOMMODATION_STATE.eventRegistration || !beginOperation("Preparing a fresh OFFER INPUT draft..."))return;
+ consent.checked=false;
+ try{
+  const result=await pcStartProjectCNewDraft();
+  setStatus("NEW REQUEST DRAFT READY\n\n"+"Request ID: (not assigned)\nStatus: Offer/Pending\n"+"Empty accommodation rows: "+result.rows+"\n\nExisting saved requests and ID counters unchanged. Restart monitoring to enter accommodation details.","success");
+ }catch(error){setStatus("NEW DRAFT NOT COMPLETED\n\n"+error.message+"\n\nInspect OFFER INPUT; no database records were changed.","error");}
+ finally{endOperation();}
+}
+async function loadSavedChangeDraft(){
+ const consent=document.getElementById("confirmReplaceChange");
+ if(!consent.checked || PC_ACCOMMODATION_STATE.eventRegistration || !beginOperation("Loading the verified saved request into CHANGE INPUT..."))return;
+ consent.checked=false;
+ try{
+  const id=document.getElementById("lookupRequestID").value;
+  const r=await pcOpenProjectCChangeDraft(id);
+  setStatus("CHANGE INPUT DRAFT LOADED\n\nRequest ID: "+r.id+"\nAccommodation lines: "+r.rooms+"\nWorksheet: "+(r.created?"Created":"Refreshed")+"\n\nSaved database records and OFFER INPUT unchanged. Quoted prices and manual benefits retained. Calculated suggestions use current tariffs.\n\nDraft only: revision saving and automatic monitoring in CHANGE INPUT are not enabled yet.","success");
+ }catch(error){setStatus("CHANGE INPUT LOAD NOT COMPLETED\n\n"+error.message+"\n\nInspect the draft worksheet before retrying. No saved records were modified.","error");}
+ finally{endOperation();}
+}
+async function navigateToChangeInput(){
+ if(!beginOperation("Opening CHANGE INPUT..."))return;
+ try{await Excel.run(async context=>{
+  const sheet=context.workbook.worksheets.getItemOrNullObject("CHANGE INPUT");await context.sync();
+  if(sheet.isNullObject)throw Error("Load a saved request using the Request Database section first.");
+  sheet.activate();sheet.getRange("B2").select();await context.sync();
+ });setStatus("CHANGE INPUT opened.\n\nThis is a draft; revision saving is not enabled yet.","success");}
+ catch(error){setStatus(error.message,"error");}finally{endOperation();}
+}
+async function showIdCounters(){
+ if(!beginOperation("Reading ID counters..."))return;
+ try{const rows=await pcShowProjectCIDCounters();setStatus("COMMERCIAL ID COUNTERS\n\n"+rows.map(r=>r.code+" — "+r.name+(r.active?"":" (inactive)")+"\nConfigured: "+r.configured+" | Effective last: "+r.minimum+"\nNext: "+r.next).join("\n\n")+"\n\nNo IDs were issued.","success");}catch(error){setStatus("ID COUNTERS UNAVAILABLE\n\n"+error.message,"error");}finally{endOperation();}
+}
+async function updateIdCounter(){
+ if(PC_ACCOMMODATION_STATE.eventRegistration||!beginOperation("Verifying and updating ID counter..."))return;
+ try{const p=await pcUpdateProjectCIDCounter(document.getElementById("counterCode").value,document.getElementById("counterNumber").value);
+  setStatus("ID COUNTER VERIFIED\n\nSalesperson: "+p.code+"\nPrevious configured counter: "+p.old+"\nLast issued: "+p.number+"\nNext ID: "+p.next+"\n\nNo commercial ID issued.","success");
+ }catch(error){setStatus("ID COUNTER UPDATE NOT COMPLETED\n\n"+error.message,"error");}finally{endOperation();}
 }

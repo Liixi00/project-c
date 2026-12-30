@@ -11,12 +11,12 @@
     <header>
         <h1>PROJECT C</h1>
         <p>Groups &amp; Events Management</p>
-        <span>Development version 0.4.0</span>
+        <span>Development version 0.4.1</span>
     </header>
     <main>
         <h2>WORKSPACE</h2>
         <button id="offerInput" class="primary" disabled>Offer Input</button>
-        <button id="changeInput" disabled>Change Input</button>
+        <button id="changeInput" disabled>Open CHANGE INPUT</button>
         <button id="offerCalculator" disabled>Offer Calculator</button>
         <button id="refreshCalendars" disabled>Refresh Calendars</button>
         <button id="generateReports" disabled>Generate Reports</button>
@@ -38,12 +38,24 @@
         <button id="validateAccommodation" disabled>Validate Accommodation</button>
         <hr>
         <h2>REQUEST DATABASE</h2>
+        <button id="newRequestDraft" disabled>Start New Request</button>
+        <label style="display:block;font-size:12px;margin:6px 0 12px;line-height:1.5;"><input id="confirmDiscardOffer" type="checkbox" disabled> I understand that the current OFFER INPUT draft will be cleared.</label>
         <button id="prepareRequestDatabase" disabled>Prepare Request Database</button>
         <button id="saveNewRequest" disabled>Save New Pending Request</button>
         <button id="resumeRequestSave" disabled>Resume Interrupted Save</button>
         <label for="lookupRequestID" style="display:block;margin:10px 0 4px;">Request ID</label>
-        <input id="lookupRequestID" type="text" autocomplete="off" placeholder="CO097" style="width:100%;padding:10px 8px;margin-bottom:8px;border:1px solid #D5DDE5;border-radius:6px;color:#17324D;background:#fff;">
+        <input id="lookupRequestID" type="text" autocomplete="off" placeholder="CO114" style="width:100%;padding:10px 8px;margin-bottom:8px;border:1px solid #D5DDE5;border-radius:6px;color:#17324D;background:#fff;">
         <button id="findSavedRequest" disabled>Find Saved Request</button>
+        <button id="loadChangeDraft" disabled>Load Saved Request into CHANGE INPUT</button>
+        <label style="display:block;font-size:12px;margin:6px 0 12px;line-height:1.5;"><input id="confirmReplaceChange" type="checkbox" disabled> Replace the previous CHANGE INPUT draft, if any.</label>
+        <hr>
+        <h2>ID ADMINISTRATION</h2>
+        <button id="showIdCounters" disabled>View ID Counters</button>
+        <label for="counterCode" style="display:block;font-size:12px;margin:6px 0 4px;">Salesperson code</label>
+        <input id="counterCode" type="text" autocomplete="off" maxlength="2" placeholder="CO" style="width:100%;padding:10px 8px;margin-bottom:8px;border:1px solid #D5DDE5;border-radius:6px;">
+        <label for="counterNumber" style="display:block;font-size:12px;margin:6px 0 4px;">Last issued number</label>
+        <input id="counterNumber" type="number" min="0" step="1" placeholder="114" style="width:100%;padding:10px 8px;margin-bottom:8px;border:1px solid #D5DDE5;border-radius:6px;">
+        <button id="updateIdCounter" disabled>Increase ID Counter</button>
         <hr>
         <h2>SYSTEM ADMINISTRATION</h2>
         <button id="testConnection" disabled>Test Excel Connection</button>
@@ -58,6 +70,7 @@
     <script src="configuration.js?v=0.3.1"></script>
     <script src="accommodation.js?v=0.4.0"></script>
     <script src="requestdb.js?v=0.4.0"></script>
-    <script src="taskpane.js?v=0.4.0"></script>
+    <script src="workspace.js?v=0.4.1"></script>
+    <script src="taskpane.js?v=0.4.1"></script>
 </body>
 </html>
