@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.3.8
+   Version 0.3.9
    ========================================================= */
 
 const PC_APP_STATE = {
@@ -59,7 +59,9 @@ Office.onReady((info) => {
         typeof pcFormatAccommodationLastError === "function" &&
         typeof pcResetSelectedRoomDefaults === "function" &&
         typeof pcResetSelectedPriceDefaults === "function" &&
-        typeof pcAddProjectCRoomLine === "function";
+        typeof pcAddProjectCRoomLine === "function" &&
+        typeof validateProjectCAccommodation === "function" &&
+        typeof pcFormatAccommodationValidation === "function";
 
 
     document.getElementById("testConnection")
@@ -87,6 +89,8 @@ Office.onReady((info) => {
         .addEventListener("click", stopAccommodationMonitoring);
 
 
+    document.getElementById("validateAccommodation")
+        .addEventListener("click", runAccommodationValidation);
     document.getElementById("addRoomLine")
         .addEventListener("click", addRoomLine);
     document.getElementById("applyRoomDefaults")
@@ -135,7 +139,7 @@ Office.onReady((info) => {
 
         "Project C initialized.\n\n" +
 
-        "Development version 0.3.8\n\n" +
+        "Development version 0.3.9\n\n" +
 
         "Workspace navigation is available.\n" +
 
@@ -202,6 +206,7 @@ function updateButtonStates() {
             workspaceAvailable &&
             PC_APP_STATE.configurationAvailable,
 
+        validateAccommodation: accommodationAvailable,
         addRoomLine: accommodationAvailable && monitoringActive,
         applyRoomDefaults: accommodationAvailable && monitoringActive,
         resetPriceDefaults: accommodationAvailable && monitoringActive,
@@ -236,8 +241,7 @@ function updateButtonStates() {
         "navScenarios",
         "navEvents",
         "navServices",
-        "navSummary",
-        "validateAccommodation"
+        "navSummary"
     ];
 
     pendingButtons.forEach((id) => {
@@ -841,5 +845,19 @@ async function addRoomLine() {
             "\n\nExisting formulas and room lines verified. New room type selected for input.","success");
     } catch (error) {
         setStatus("ADD ROOM LINE FAILED\n\n"+(error.message||String(error)),"error");
+    } finally { endOperation(); }
+}
+
+
+async function runAccommodationValidation() {
+    if (!beginOperation("Validating accommodation input...\n\nRead-only checks; please wait.")) return;
+    try {
+        const result=await validateProjectCAccommodation();
+        const counts=pcAccommodationValidationCounts(result);
+        setStatus(pcFormatAccommodationValidation(result),
+            counts.error?"error":counts.incomplete||counts.review||!result.used?"":"success");
+    } catch (error) {
+        setStatus("ACCOMMODATION VALIDATION COULD NOT COMPLETE\n\n"+
+            (error.message||String(error))+"\n\nNo workbook data was modified.","error");
     } finally { endOperation(); }
 }

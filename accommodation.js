@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Accommodation Module
-   Version 0.3.8
+   Version 0.3.9
    ========================================================= */
 
 const PC_ACCOMMODATION_RETRY = {
@@ -1443,4 +1443,324 @@ async function pcAddProjectCRoomLine() {
         }
         throw error;
     }
+}
+
+
+/* =========================================================
+   ACCOMMODATION VALIDATION — READ ONLY
+   Readiness is distinct from validity. Unknown request facts
+   are not fabricated, and negotiated values are never changed.
+   ========================================================= */
+
+const PC_VALIDATION_FORMULAS = [
+    ...PC_PRICING_FORMULAS, "Nights","Total guests","Accommodation revenue",
+    "Breakfast revenue","Extra bed revenue","Total gross revenue","Total net revenue","Total city tax"
+];
+const PC_VALIDATION_QUANTITY_FIELDS = ["Room quantity","Min. room quantity","Max. room quantity",...PC_QUANTITY_FIELDS];
+const PC_VALIDATION_ERRORS = /^(#N\/A|#VALUE!|#REF!|#DIV\/0!|#NAME\?|#NUM!|#NULL!|#SPILL!|#CALC!|#GETTING_DATA|#BLOCKED!|#FIELD!|#CONNECT!|#UNKNOWN!|#BUSY!|#PYTHON!)$/i;
+
+function pcValidStayDate(value) {
+    return typeof value==="number" && Number.isSafeInteger(value) && value>0 && value<=2958465;
+}
+function pcValidationRoom(config,name) {
+    return config.roomTypes.find(room=>pcConfigCode(room.RoomName)===pcConfigCode(name));
+}
+function pcValidationRateBasis(config,name) {
+    if (pcBlank(name)) return null;
+    return config.rateBasis.find(r=>pcConfigCode(r.RateBasisName)===pcConfigCode(name) ||
+        pcConfigCode(r.RateBasisCode)===pcConfigCode(name));
+}
+function pcValidationIsManual(value,tracking,index) {
+    return tracking ? tracking[index].manual || tracking[index].last!==value : !pcBlank(value);
+}
+
+// A newly added room line can already have inherited dates/scenario/stage.
+// It is not a quoteable line until accommodation-specific details are entered.
+function pcIsMeaningfulRoomInput(input,qTracking,pTracking) {
+    const decisive=["Room type","Bed configuration","Occupancy","Room quantity",
+        "Quantity type","Min. room quantity","Max. room quantity","Date flexibility","Room notes"];
+    if (decisive.some(name=>!pcBlank(input[name]))) return true;
+    if (PC_QUANTITY_FIELDS.some((name,i)=>!pcBlank(input[name]) &&
+        (input[name]!==0 || pcValidationIsManual(input[name],qTracking,i)))) return true;
+    return PC_PRICE_FIELDS.some((name,i)=>!pcBlank(input[name]) &&
+        pcValidationIsManual(input[name],pTracking,i));
+}
+
+// Peak concurrent use per scenario and commercial stage, NOT a total of
+// nonconcurrent stays, mutually exclusive scenarios, or requested+quoted stages.
+function pcAccommodationInventoryReview(config,allocations) {
+    const groups=new Map();
+    function add(resource,scenario,stage,limit,start,end,amount,row) {
+        if (!Number.isSafeInteger(limit) || limit<0 || !Number.isSafeInteger(amount) || amount<=0) return;
+        const key=JSON.stringify([resource,scenario,stage]);
+        if (!groups.has(key)) groups.set(key,{resource,scenario,stage,limit,days:new Map(),rows:new Set()});
+        const group=groups.get(key);
+        group.days.set(start,(group.days.get(start)||0)+amount);
+        // Departure day is not an occupied night.
+        group.days.set(end,(group.days.get(end)||0)-amount);
+        group.rows.add(row);
+    }
+    for (const a of allocations) {
+        add(a.roomName,a.scenario,a.stage,a.roomLimit,a.start,a.end,a.quantity,a.row);
+        if (pcValidQuantity(a.extraBeds) && Number.isSafeInteger(a.extraBeds*a.quantity))
+            add("Extra beds",a.scenario,a.stage,config.operational.extraBedInventory,
+                a.start,a.end,a.quantity*a.extraBeds,a.row);
+    }
+    const warnings=[];
+    for (const g of groups.values()) {
+        let used=0,peak=0,peakDay=null;
+        for (const [day,delta] of [...g.days].sort((a,b)=>a[0]-b[0])) {
+            used+=delta;
+            if (used>peak) {peak=used;peakDay=day;}
+        }
+        if (peak>g.limit) {
+            warnings.push({
+                severity:"review",row:null,field:"Physical inventory",
+                message:g.scenario+" / "+g.stage+" — "+g.resource+
+                    ": peak simultaneous use "+peak+" exceeds configured stock "+g.limit+
+                    " (rows "+[...g.rows].sort((a,b)=>a-b).join(", ")+"). Check availability manually."
+            });
+        }
+    }
+    return warnings;
+}
+
+function pcValidateAccommodationSnapshot(config,headers,values,formulas,firstRow) {
+    if (!Array.isArray(headers) || new Set(headers).size!==headers.length ||
+        values.length!==formulas.length || values.some(r=>r.length!==headers.length) ||
+        formulas.some(r=>r.length!==headers.length)) {
+        throw new Error("Accommodation table alignment failed.");
+    }
+    const issues=[], allocations=[], lines=[];
+    const issue=(severity,row,field,message)=>issues.push({severity,row,field,message});
+    const required=[...new Set([...PC_LINE_REQUIRED_HEADERS,"Quantity type","Min. room quantity",
+        "Max. room quantity","Date flexibility","Room notes"])];
+    const missing=required.filter(name=>!headers.includes(name));
+    if (missing.length) {
+        for (const field of missing) issue("error",null,field,"Required accommodation table column missing.");
+        return {issues,lines,rows:values.length,used:0,unused:0,allocations:[]};
+    }
+    const mutableFields=new Set([
+        ...PC_MONITORED_FIELDS,...PC_PRICING_INPUTS.filter(name=>!PC_PRICING_FORMULAS.includes(name)),
+        ...PC_PRICE_FIELDS,PC_RATE_TRACKING,"Component key","Room line key",
+        "Quantity type","Min. room quantity","Max. room quantity","Date flexibility","Room notes","Line status"
+    ]);
+    const expectedFormulas=new Set([
+        ...PC_VALIDATION_FORMULAS.filter(name=>headers.includes(name)),
+        ...headers.filter((name,c)=>!mutableFields.has(name)&&formulas.some(r=>pcIsFormula(r[c])))
+    ]);
+    if (expectedFormulas.size<13) issue("error",null,"Calculated columns",
+        "Fewer than 13 expected formula columns were found. Review the accommodation table structure.");
+
+    let unused=0,used=0;
+    for (let r=0;r<values.length;r++) {
+        const row=firstRow+r;
+        const input=Object.fromEntries(headers.map((h,c)=>[h,values[r][c]]));
+        const f=Object.fromEntries(headers.map((h,c)=>[h,formulas[r][c]]));
+        const err=(field,message)=>issue("error",row,field,message);
+        const incomplete=(field,message)=>issue("incomplete",row,field,message);
+        const review=(field,message)=>issue("review",row,field,message);
+        const countStart=issues.length;
+        let qTracking=null,pTracking=null;
+        try {qTracking=pcReadDefaultTracking(input[PC_DEFAULT_TRACKING]);}
+        catch(error){err(PC_DEFAULT_TRACKING,error.message);}
+        try {pTracking=pcReadRateTracking(input[PC_RATE_TRACKING]);}
+        catch(error){err(PC_RATE_TRACKING,error.message);}
+        const meaningful=pcIsMeaningfulRoomInput(input,qTracking,pTracking);
+
+        // Formula integrity matters even on an unused template row.
+        for (const name of expectedFormulas) {
+            if (!pcIsFormula(f[name])) err(name,"Calculated formula is missing.");
+            else if (typeof input[name]==="string" && PC_VALIDATION_ERRORS.test(input[name]))
+                err(name,"Formula returns "+input[name]+".");
+        }
+        for (const name of mutableFields) {
+            if (pcIsFormula(f[name])) err(name,"Unexpected formula in an editable accommodation field.");
+        }
+        if (!meaningful) {
+            unused++;
+            lines.push({row,used:false,issueCount:issues.length-countStart});
+            continue;
+        }
+        used++;
+        const room=pcValidationRoom(config,input["Room type"]);
+        if (pcBlank(input["Room type"])) incomplete("Room type","No working physical room type selected.");
+        else if (!room) err("Room type","Room type is unknown or inactive.");
+        const occupancy=input["Occupancy"];
+        const capacity={SGL:1,DBL:2,TRPL:3,QUAD:4}[occupancy];
+        if (pcBlank(occupancy)) incomplete("Occupancy","Choose a working occupancy for this room line.");
+        else if (!capacity || (room && pcConfigCode(room[occupancy])!=="YES"))
+            err("Occupancy","Occupancy is not permitted for the chosen room type.");
+        if (pcBlank(input["Bed configuration"])) incomplete("Bed configuration","Choose a working bed configuration.");
+        else if (room) {
+            try {
+                const options=pcAccommodationOptions(config,input["Room type"]);
+                if (!options.beds.includes(input["Bed configuration"]))
+                    err("Bed configuration","Bed configuration is not permitted for the chosen room type.");
+            } catch(error) {
+                err("Bed configuration",error.message);
+            }
+        }
+
+        for (const field of ["Scenario","Record stage"]) {
+            if (pcBlank(input[field])) incomplete(field,"Needed to calculate an isolated pricing bracket.");
+        }
+        const stage=pcConfigCode(input["Record stage"]);
+        if (stage && !["REQUESTED","QUOTED","CONFIRMED"].includes(stage))
+            review("Record stage","Unrecognized stage; verify the intended commercial scope.");
+        const rate=pcValidationRateBasis(config,input["Rate basis"]);
+        if (pcBlank(input["Rate basis"])) incomplete("Rate basis","Choose RO or BB when preparing a priced accommodation solution.");
+        else if (!rate) err("Rate basis","Unknown or inactive rate basis.");
+
+        for (const field of PC_VALIDATION_QUANTITY_FIELDS) {
+            if (!pcBlank(input[field]) && !pcValidQuantity(input[field]))
+                err(field,"Enter a nonnegative whole number.");
+        }
+        const qty=input["Room quantity"],min=input["Min. room quantity"],max=input["Max. room quantity"];
+        if (pcBlank(qty) || qty===0) incomplete("Room quantity","No positive working room quantity; flexible requests can remain incomplete.");
+        if (pcValidQuantity(min) && pcValidQuantity(max) && min>max)
+            err("Room quantity range","Minimum room quantity exceeds the maximum.");
+        const qtyType=pcConfigCode(input["Quantity type"]);
+        if (qtyType==="RANGE" && (pcBlank(min) || pcBlank(max)))
+            incomplete("Room quantity range","A range requires both its minimum and maximum.");
+        if (pcValidQuantity(qty) && qty>0 &&
+            ((pcValidQuantity(min) && qty<min)||(pcValidQuantity(max) && qty>max)))
+            review("Room quantity","Working quantity lies outside the recorded range; verify the commercial deviation.");
+
+        const start=input["Arrival date"],end=input["Departure date"];
+        if (pcBlank(start)) incomplete("Arrival date","Exact arrival is not set; a flexible or unknown date can remain incomplete.");
+        else if (!pcValidStayDate(start)) err("Arrival date","Enter a valid calendar date (not a time or text value).");
+        if (pcBlank(end)) incomplete("Departure date","Exact departure is not set.");
+        else if (!pcValidStayDate(end)) err("Departure date","Enter a valid calendar date (not a time or text value).");
+        const validDates=pcValidStayDate(start)&&pcValidStayDate(end)&&end>start;
+        if (pcValidStayDate(start)&&pcValidStayDate(end)&&end<=start)
+            err("Stay dates","Overnight departure must be after arrival. Day-use requires its separate future workflow.");
+        if (validDates && pcValidQuantity(qty) && qty>0 &&
+            Number.isSafeInteger(qty*(end-start)) && input["Room nights"]!==qty*(end-start))
+            review("Room nights","Calculated room nights do not match quantity × occupied nights. Review the formula.");
+
+        const a=input["Adults per room"],children=input["Children per room"],
+            beds=input["Extra beds per room"],bf=input["Paying BF guests per room"],
+            tax=input["Taxable guests per room"];
+        const validGuests=pcValidQuantity(a)&&pcValidQuantity(children)&&Number.isSafeInteger(a+children);
+        const guests=validGuests?a+children:null;
+        for (const field of PC_QUANTITY_FIELDS) {
+            if (pcBlank(input[field])) incomplete(field,"Quantity is not resolved.");
+        }
+        if (validGuests && guests===0) incomplete("Guest composition","No guests have been allocated.");
+        if (validGuests && capacity && guests!==capacity)
+            review("Guest composition","Adults plus children differs from selected occupancy. Verify family/infant or other negotiated requirements.");
+        if (room && capacity && pcValidQuantity(beds)) {
+            const expected=occupancy==="TRPL"&&pcConfigCode(room.ExtraBedRequiredForTriple)==="YES"?1:0;
+            if (beds!==expected) review("Extra beds per room","Differs from standard room configuration; verify the physical setup.");
+        }
+        for (const name of ["Complimentary rooms","Complimentary BF rooms","Complimentary extra bed rooms"]) {
+            if (pcValidQuantity(qty) && qty>0 && pcValidQuantity(input[name]) && input[name]>qty)
+                err(name,"Complimentary room count exceeds the booked room quantity.");
+        }
+        if (pcValidQuantity(input["Complimentary extra bed rooms"]) && input["Complimentary extra bed rooms"]>0 && beds===0)
+            review("Complimentary extra bed rooms","Complimentary extra beds entered, but no extra beds are currently allocated.");
+        if (validGuests && pcValidQuantity(bf) && bf>guests)
+            review("Paying BF guests per room","Paying breakfast quantity exceeds the recorded guest composition.");
+        if (rate && pcConfigCode(rate.RateBasisCode)==="RO" && pcValidQuantity(bf) && bf>0)
+            review("Paying BF guests per room","RO rate basis includes a manually entered breakfast quantity; verify the commercial arrangement.");
+        if (validGuests && pcValidQuantity(tax) && tax!==guests)
+            review("Taxable guests per room","Taxable guests differ from recorded guests, including children. Verify before quoting.");
+
+        for (let i=0;i<PC_PRICE_FIELDS.length;i++) {
+            const name=PC_PRICE_FIELDS[i],val=input[name];
+            if (!pcBlank(val) && !pcValidMoney(val,i===3||i===4?1:Infinity))
+                err(name,i===3||i===4?"Enter a VAT fraction between 0% and 100%.":"Enter a nonnegative numeric price.");
+        }
+        if (pcBlank(input["Quoted RO rate"])) incomplete("Quoted RO rate","No working accommodation selling price.");
+        if (pcValidQuantity(bf) && bf>0 && pcBlank(input["Breakfast rate"]))
+            incomplete("Breakfast rate","A paying breakfast quantity requires a unit price.");
+        if (pcValidQuantity(beds) && beds>0 && pcBlank(input["Extra bed rate"]))
+            incomplete("Extra bed rate","An allocated extra bed requires a unit price.");
+        if (pcBlank(input["Accommodation VAT"])) incomplete("Accommodation VAT","VAT basis is not resolved.");
+        if (pcValidQuantity(bf) && bf>0 && pcBlank(input["Breakfast VAT"]))
+            incomplete("Breakfast VAT","VAT basis for paying breakfast is not resolved.");
+        if (pcValidQuantity(tax) && tax>0 && pcBlank(input["City tax rate"]))
+            incomplete("City tax rate","A taxable guest quantity requires a configured or manually reviewed rate.");
+        for (const name of ["Accommodation VAT","Breakfast VAT"]) {
+            if (pcValidMoney(input[name],1) && input[name]!==config.vatRates.REDUCED)
+                review(name,"Differs from the configured reduced VAT rate; verify this entry.");
+        }
+        if (pcValidMoney(input["City tax rate"]) && input["City tax rate"]!==config.financial.cityTaxEUR)
+            review("City tax rate","Differs from the configured EUR city tax; verify this entry.");
+
+        if (room && validDates && pcValidQuantity(qty) && qty>0 &&
+            !pcBlank(input["Scenario"]) && !pcBlank(input["Record stage"])) {
+            const autoInputs=["Rate year","Season","Rate bracket","Suggested RO rate"];
+            const missingAuto=autoInputs.filter(name=>pcBlank(input[name]));
+            if (missingAuto.length) {
+                if (pcValidMoney(input["Quoted RO rate"]))
+                    review("Suggested pricing","Unavailable: "+missingAuto.join(", ")+". The existing quote needs commercial review.");
+                else incomplete("Suggested pricing","Unavailable: "+missingAuto.join(", ")+".");
+            }
+        }
+        if (pcValidMoney(input["Suggested RO rate"]) && input["Suggested RO rate"]>0 &&
+            pcValidMoney(input["Quoted RO rate"]) &&
+            !pcValidationIsManual(input["Quoted RO rate"],pTracking,0) &&
+            input["Quoted RO rate"]!==input["Suggested RO rate"])
+            review("Quoted RO rate","Automatic rate differs from the current suggestion; check monitoring or reset the selected price defaults.");
+
+        // Do not infer availability or combine incomplete scopes.
+        if (room && validDates && pcValidQuantity(qty) && qty>0 &&
+            !pcBlank(input["Scenario"]) && !pcBlank(input["Record stage"])) {
+            allocations.push({row,scenario:pcConfigCode(input["Scenario"]),stage,
+                roomName:room.RoomName,roomLimit:Number(room.Inventory),
+                start,end,quantity:qty,extraBeds:beds});
+        }
+        lines.push({row,used:true,issueCount:issues.length-countStart});
+    }
+    issues.push(...pcAccommodationInventoryReview(config,allocations));
+    return {issues,lines,rows:values.length,used,unused,allocations};
+}
+
+async function validateProjectCAccommodation() {
+    return await Excel.run(async context=>{
+        // Fresh workbook identity, schema and config check. Read-only thereafter.
+        const verified=await pcVerifyAccommodationWriteContext(context);
+        const header=verified.table.getHeaderRowRange();
+        const body=verified.table.getDataBodyRange();
+        header.load("values");
+        body.load("values,formulas,rowIndex");
+        await context.sync();
+        return pcValidateAccommodationSnapshot(verified.config,header.values[0],
+            body.values,body.formulas,body.rowIndex+1);
+    });
+}
+
+function pcAccommodationValidationCounts(result) {
+    return {
+        error:result.issues.filter(i=>i.severity==="error").length,
+        incomplete:result.issues.filter(i=>i.severity==="incomplete").length,
+        review:result.issues.filter(i=>i.severity==="review").length
+    };
+}
+function pcFormatAccommodationValidation(result) {
+    const counts=pcAccommodationValidationCounts(result);
+    const headline=counts.error?"INVALID ENTRIES FOUND":counts.incomplete?
+        "INCOMPLETE WORKING ACCOMMODATION":counts.review?
+        "READY FOR COMMERCIAL REVIEW":result.used?"WORKING ACCOMMODATION CHECK PASSED":"NO ACTIVE ROOM LINES";
+    const lines=["ACCOMMODATION VALIDATION — "+headline,"",
+        "Accommodation rows: "+result.rows,
+        "Active room lines: "+result.used,
+        "Unused template rows: "+result.unused,"",
+        "Invalid entries: "+counts.error,
+        "Incomplete items: "+counts.incomplete,
+        "Review warnings: "+counts.review];
+    for (const [severity,label] of [["error","INVALID ENTRIES"],["incomplete","INCOMPLETE INFORMATION"],["review","COMMERCIAL / INVENTORY REVIEW"]]) {
+        const items=result.issues.filter(i=>i.severity===severity);
+        if (!items.length) continue;
+        lines.push("","--- "+label+" ---");
+        for (const i of items.slice(0,100)) lines.push(
+            (i.row===null?"Table / group":"Row "+i.row)+" | "+i.field+": "+i.message);
+        if (items.length>100) lines.push("... "+(items.length-100)+" further items.");
+    }
+    lines.push("","Physical inventory is not live Opera availability. Check actual availability manually.",
+        "Incomplete information is not a rejected enquiry; this check assesses the working quote.",
+        "No worksheet values, formulas or saved records were modified.");
+    return lines.join("\n");
 }
