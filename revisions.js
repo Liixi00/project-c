@@ -1,4 +1,4 @@
-/* PROJECT C — controlled offer revisions, v0.4.2
+/* PROJECT C — controlled offer revisions, v0.4.3
    Initial save remains immutable in tblSaveJournal. Later journal entries
    store a complete verified snapshot and reference their predecessor.
    Current tables are updated only from a matching predecessor or target. */
@@ -27,7 +27,7 @@ function pcRevisionMapByKey(name,records){
 function pcRevisionValidateTransition(before,after){
  if(!before||!after||!Array.isArray(after.scenarios)||!Array.isArray(after.rooms))throw Error("Invalid offer revision snapshot.");
  pcRevisionAssertOnly("tblRequests",before.request,after.request,[...PC_REV_REQUEST_EDIT,"UpdatedAt"]);
- if(after.request.StatusCode!=="PENDING")throw Error("Only pending requests can be revised in this release.");
+ if(after.request.StatusCode!=="PENDING"||before.arrangement.StatusCode!=="PENDING")throw Error("Only pending requests can be revised in this release.");
  pcRevisionAssertOnly("tblArrangements",before.arrangement,after.arrangement,PC_REV_ARR_EDIT);
  const arrangementChanged=before.arrangement.GroupName!==after.arrangement.GroupName;
  if(arrangementChanged){if(after.arrangement.RecordVersion!==before.arrangement.RecordVersion+1||after.arrangement.UpdatedBy!==after.request.SalespersonCode)throw Error("Arrangement record version is inconsistent.");}
@@ -68,7 +68,7 @@ function pcRevisionParseEnvelope(row){
  let payload;try{payload=JSON.parse(row.PayloadJSON);}catch(_){throw Error("Request journal is unreadable. Review database integrity before continuing.");}
  const r=payload?.v===1?payload.request:payload?.after?.request;
  if(!r||row.SaveToken!==payload.saveToken||row.RequestKey!==r.RequestKey||row.RequestID!==r.RequestID)throw Error("Save-journal identity does not match payload.");
- if(payload.v!==1&&(payload.v!==2||payload.kind!==PC_REV_KIND))throw Error("Unsupported save-journal version.");
+ if(payload.v!==1&&!(payload.v===2&&payload.kind===PC_REV_KIND)&&!(payload.v===3&&typeof pcOutcomeValidatePayload==="function"&&payload.kind==="COMMERCIAL_OUTCOME"))throw Error("Unsupported save-journal version.");
  return {row,payload};
 }
 function pcRevisionResolveChain(journalRows,requestKey,allowPending=false){
@@ -80,10 +80,18 @@ function pcRevisionResolveChain(journalRows,requestKey,allowPending=false){
  const initial=committed.filter(j=>j.payload.v===1);
  if(initial.length!==1)throw Error("Request has no unique verified initial save. Use Resume Interrupted Save or review the database.");
  const p=pcDbValidatePlan(initial[0].payload),snap=pcRevisionInitialSnapshot(p);
- let state={snapshot:snap,token:p.saveToken,number:1,history:[{number:1,token:p.saveToken,at:p.request.CreatedAt,snapshot:snap,changes:[],historyKey:p.history.HistoryKey}],initial:p};
- const amendments=committed.filter(j=>j.payload.v===2).sort((a,b)=>a.payload.revisionNumber-b.payload.revisionNumber);
- for(const entry of amendments){const plan=pcRevisionValidatePayload(entry.payload,state);state={...state,snapshot:plan.after,token:plan.saveToken,number:plan.revisionNumber,history:[...state.history,{number:plan.revisionNumber,token:plan.saveToken,at:plan.createdAt,snapshot:plan.after,changes:plan.changes,historyKey:plan.history.HistoryKey}]};}
- if(pending.length){const target=pcRevisionValidatePayload(pending[0].payload,state);state.pending=target;}
+ let state={snapshot:snap,token:p.saveToken,number:1,sequence:1,history:[{number:1,token:p.saveToken,at:p.request.CreatedAt,snapshot:snap,changes:[],historyKey:p.history.HistoryKey}],outcomes:[],initial:p};
+ const remaining=committed.filter(j=>j.payload.v!==1);
+ const validate=(entry,current)=>entry.v===2?pcRevisionValidatePayload(entry,current):pcOutcomeValidatePayload(entry,current);
+ while(remaining.length){
+  const children=remaining.filter(j=>j.payload.previousToken===state.token);
+  if(children.length!==1)throw Error("Disconnected or branched save journal. Manual review required.");
+  const entry=children[0],plan=validate(entry.payload,state);
+  remaining.splice(remaining.indexOf(entry),1);
+  if(plan.v===2)state={...state,snapshot:plan.after,token:plan.saveToken,number:plan.revisionNumber,sequence:state.sequence+1,history:[...state.history,{number:plan.revisionNumber,token:plan.saveToken,at:plan.createdAt,snapshot:plan.after,changes:plan.changes,historyKey:plan.history.HistoryKey}]};
+  else state={...state,snapshot:plan.after,token:plan.saveToken,sequence:state.sequence+1,outcomes:[...state.outcomes,{action:plan.action,date:plan.date,reason:plan.reason,notes:plan.notes,scenario:plan.scenario,from:plan.history.PreviousValue,to:plan.history.NewValue,token:plan.saveToken,at:plan.createdAt,historyKey:plan.history.HistoryKey,revisionNumber:plan.revisionNumber}]};
+ }
+ if(pending.length){const target=validate(pending[0].payload,state);state.pending=target;}
  return state;
 }
 function pcRevisionVerifyRegister(db,state){
@@ -109,7 +117,7 @@ function pcRevisionAssertCurrent(db,before,after=before){
 }
 function pcRevisionVerifyHistory(db,state){
  const h=pcDbRecords(db.tblChangeHistory);
- for(const version of state.history)if(h.filter(r=>r.HistoryKey===version.historyKey&&r.RequestKey===state.snapshot.request.RequestKey).length!==1)throw Error("Offer revision history record is missing or duplicated.");
+ for(const version of [...state.history,...(state.outcomes||[])])if(h.filter(r=>r.HistoryKey===version.historyKey&&r.RequestKey===state.snapshot.request.RequestKey).length!==1)throw Error("Offer revision history record is missing or duplicated.");
 }
 function pcRevisionFindState(db,id){
  const key=pcDbCode(id);if(!key)throw Error("Enter a Request ID.");
@@ -132,7 +140,7 @@ function pcRevisionBuildPlan(input,current,lookups,config,now=pcDbTimestamp(),uu
  const requestType=pcDbActiveLookup(lookups,"tblRequestTypes",f.RequestType,"RequestTypeCode","RequestTypeName");
  const status=pcDbActiveLookup(lookups,"tblStatuses",f.Status,"StatusCode","StatusName");
  if(salesperson!==r.SalespersonCode||requestType!==r.RequestTypeCode||f.RequestDate!==r.RequestDate)throw Error("Salesperson, request type and original request date are immutable in this revision release.");
- if(status!=="PENDING"||r.StatusCode!=="PENDING")throw Error("This release saves pending revisions only. Confirmation and cancellation are separate operations.");
+ if(status!=="PENDING"||r.StatusCode!=="PENDING"||before.arrangement.StatusCode!=="PENDING")throw Error("This release saves pending revisions only. Confirmation and cancellation are separate operations.");
  if(!pcDbText(f.ClientName).trim()&&!pcDbText(f.GroupName).trim())throw Error("Enter Company / Agency or Group name.");
  if(!pcDbBlank(f.OfferDate)&&(!pcValidStayDate(f.OfferDate)||f.OfferDate<f.RequestDate))throw Error("Offer date must be on or after the request date.");
  for(const name of PC_REV_REQUEST_EDIT){if(name==="ClientTypeCode")r[name]=pcDbActiveLookup(lookups,"tblClientTypes",f.ClientType,"ClientTypeCode","ClientTypeName",false);else if(name==="OfferDate")r[name]=pcDbNorm(f[name]);else r[name]=pcDbText(f[name]);}
@@ -145,7 +153,7 @@ function pcRevisionBuildPlan(input,current,lookups,config,now=pcDbTimestamp(),uu
   const line=roomRows.get(old.RoomLineKey);if(!line||line["Component key"]!==old.ComponentKey)throw Error("Room line technical identity changed. Reload the request.");
   if(pcDbCode(line.Scenario)!==pcDbCode(scenarios.get(old.ScenarioKey))||pcDbCode(line["Record stage"])!==pcDbCode(old.RecordStage))throw Error("The scenario or record stage of an existing line cannot be changed here.");
   const lineStatus=pcDbBlank(line["Line status"])?"PENDING":pcDbActiveLookup(lookups,"tblStatuses",line["Line status"],"StatusCode","StatusName");
-  if(lineStatus!==old.LineStatus||lineStatus!=="PENDING")throw Error("Component confirmation or cancellation requires a separate workflow.");
+  if(lineStatus!==old.LineStatus||(old.RecordStage==="Quoted"&&lineStatus!=="PENDING"))throw Error("Component confirmation or cancellation requires a separate workflow.");
   const candidate={...old};
   const room=config.roomTypes.find(x=>pcDbCode(x.RoomName)===pcDbCode(line["Room type"])),basis=pcValidationRateBasis(config,line["Rate basis"]);
   if(!room&&!pcDbBlank(line["Room type"]))throw Error("Unknown room type in revision.");if(!basis&&!pcDbBlank(line["Rate basis"]))throw Error("Unknown rate basis in revision.");
@@ -153,7 +161,7 @@ function pcRevisionBuildPlan(input,current,lookups,config,now=pcDbTimestamp(),uu
   for(const [field,key] of Object.entries(PC_ROOM_DRAFT_FIELDS))if(PC_REV_ROOM_EDIT.includes(key))candidate[key]=pcDbNorm(line[field]);
   const changed=!pcRevisionFieldsSame(old,candidate,PC_REV_ROOM_EDIT);
   if(old.RecordStage!=="Quoted"){
-   if(changed)throw Error("The original Requested lines are protected. Only Quoted lines can be revised in this release.");return old;
+   if(changed)throw Error("The original Requested lines are protected, as are Confirmed lines. Only Quoted lines can be revised in this release.");return old;
   }
   if(changed){candidate.UpdatedAt=now;candidate.DefaultTracking=pcRevisionTracking(line["Default tracking"],PC_QUANTITY_FIELDS.map(n=>pcDbNorm(line[n])),old.DefaultTracking,pcReadDefaultTracking);candidate.RateTracking=pcRevisionTracking(line["Rate tracking"],PC_PRICE_FIELDS.map(n=>pcDbNorm(line[n])),old.RateTracking,pcReadRateTracking);}
   return candidate;
@@ -244,6 +252,10 @@ async function pcViewProjectCOfferHistory(id,revision){return await Excel.run(as
  if(requested){const match=requested.match(/^R?(\d+)$/);const entry=match&&state.history.find(h=>h.number===Number(match[1]));if(!entry)throw Error("Offer revision not found: "+requested);return "HISTORICAL OFFER — "+pcRevisionRef(entry.number)+"\n\n"+pcFormatSavedRequest(pcRevisionResult(state,entry.snapshot,entry.number,entry.token));}
  const lines=["OFFER HISTORY — "+state.snapshot.request.RequestID,"","Current revision: "+pcRevisionRef(state.number),""];
  for(const entry of state.history){lines.push(pcRevisionRef(entry.number)+" — "+String(entry.at).slice(0,10)+(entry.number===state.number?" (current)":""));if(!entry.changes.length)lines.push("Initial saved request");else for(const c of entry.changes)lines.push(c.entity+" / "+c.field+": "+(pcDbBlank(c.from)?"(blank)":c.from)+" → "+(pcDbBlank(c.to)?"(blank)":c.to));lines.push("");}
+ if(state.outcomes.length){
+  lines.push("COMMERCIAL OUTCOMES","");
+  for(const entry of state.outcomes){lines.push(pcDbDateText(entry.date)+" — "+pcOutcomeLabel(entry.action)+" ("+pcRevisionRef(entry.revisionNumber)+")",entry.from+" → "+entry.to);if(entry.scenario)lines.push("Scenario: "+entry.scenario);if(entry.reason)lines.push("Reason: "+entry.reason);if(entry.notes)lines.push("Notes: "+entry.notes);lines.push("");}
+ }
  return lines.join("\n")+"Read-only history. No worksheet data modified.";
  });}
 
@@ -254,7 +266,7 @@ function pcRevisionProtectPriceInput(input){
  const current=PC_PRICE_FIELDS.map(f=>pcDbNorm(input[f])),previous=pcReadRateTracking(input[PC_RATE_TRACKING]);
  return {...input,[PC_RATE_TRACKING]:JSON.stringify({v:1,fields:current.map((v,i)=>({manual:!pcDbBlank(v)||Boolean(previous&&(previous[i].manual||previous[i].last!==v)),last:v}))})};
 }
-function pcRevisionIsQuotedRow(headers,row){return pcDbCode(row[headers.indexOf("Record stage")])==="QUOTED"&&pcDbIsUuid(row[headers.indexOf("Room line key")]);}
+function pcRevisionIsQuotedRow(headers,row){const status=headers.indexOf("Line status");return pcDbCode(row[headers.indexOf("Record stage")])==="QUOTED"&&pcDbIsUuid(row[headers.indexOf("Room line key")])&&(status<0||["PENDING","OFFER/PENDING",""].includes(pcDbCode(row[status])));}
 async function pcRevisionAssertQuotedSelected(context,verified,selected){
  if(!verified.changeDraft)return;
  const body=verified.table.getDataBodyRange(),header=verified.table.getHeaderRowRange(),intersection=selected.getIntersectionOrNullObject(body);

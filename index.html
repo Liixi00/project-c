@@ -11,7 +11,7 @@
     <header>
         <h1>PROJECT C</h1>
         <p>Groups &amp; Events Management</p>
-        <span>Development version 0.4.2</span>
+        <span>Development version 0.4.3</span>
     </header>
     <main>
         <h2>WORKSPACE</h2>
@@ -54,6 +54,27 @@
         <input id="historicalRevision" type="text" autocomplete="off" placeholder="R01" style="width:100%;padding:10px 8px;margin-bottom:8px;border:1px solid #D5DDE5;border-radius:6px;">
         <button id="viewHistoricalOffer" disabled>View Historical Offer</button>
         <hr>
+        <h2>COMMERCIAL OUTCOMES</h2>
+        <p style="font-size:12px;line-height:1.5;">Uses the Request ID above. Whole accommodation-only arrangements.</p>
+        <label for="outcomeAction" style="display:block;margin:6px 0 4px;">Outcome</label>
+        <select id="outcomeAction" style="width:100%;padding:10px 8px;margin-bottom:8px;border:1px solid #D5DDE5;border-radius:6px;">
+            <option value="CONFIRM">Confirm accommodation arrangement</option>
+            <option value="MARK_LOST">Mark request lost</option>
+            <option value="CANCEL_CONFIRMED">Cancel confirmed arrangement</option>
+            <option value="REOPEN">Reopen lost or cancelled request</option>
+        </select>
+        <label for="outcomeScenario" style="display:block;margin:6px 0 4px;">Scenario (confirmation only; optional if unique)</label>
+        <input id="outcomeScenario" type="text" placeholder="S01" autocomplete="off" style="width:100%;padding:10px 8px;margin-bottom:8px;border:1px solid #D5DDE5;border-radius:6px;">
+        <label for="outcomeDate" style="display:block;margin:6px 0 4px;">Outcome date (blank = today)</label>
+        <input id="outcomeDate" type="date" style="width:100%;padding:10px 8px;margin-bottom:8px;border:1px solid #D5DDE5;border-radius:6px;">
+        <label for="outcomeReason" style="display:block;margin:6px 0 4px;">Lost / cancellation reason code</label>
+        <input id="outcomeReason" type="text" placeholder="CANCELLED" autocomplete="off" style="width:100%;padding:10px 8px;margin-bottom:8px;border:1px solid #D5DDE5;border-radius:6px;">
+        <button id="showLostReasons" disabled>View Lost Reasons</button>
+        <label for="outcomeNotes" style="display:block;margin:6px 0 4px;">Outcome notes (optional)</label>
+        <textarea id="outcomeNotes" rows="3" maxlength="2000" style="width:100%;padding:8px;border:1px solid #D5DDE5;border-radius:6px;"></textarea>
+        <label style="display:block;font-size:12px;margin:6px 0 12px;line-height:1.5;"><input id="confirmOutcome" type="checkbox" disabled> Apply this outcome to the saved request. For confirmation, I have verified availability and acceptance.</label>
+        <button id="applyOutcome" disabled>Apply Commercial Outcome</button>
+        <hr>
         <h2>ID ADMINISTRATION</h2>
         <button id="showIdCounters" disabled>View ID Counters</button>
         <label for="counterCode" style="display:block;font-size:12px;margin:6px 0 4px;">Salesperson code</label>
@@ -74,10 +95,11 @@
     <footer>Project C | Development Environment</footer>
     <script src="validation.js?v=0.2.1"></script>
     <script src="configuration.js?v=0.3.1"></script>
-    <script src="accommodation.js?v=0.4.2"></script>
-    <script src="requestdb.js?v=0.4.2"></script>
-    <script src="workspace.js?v=0.4.2"></script>
-    <script src="revisions.js?v=0.4.2"></script>
-    <script src="taskpane.js?v=0.4.2"></script>
+    <script src="accommodation.js?v=0.4.3"></script>
+    <script src="requestdb.js?v=0.4.3"></script>
+    <script src="workspace.js?v=0.4.3"></script>
+    <script src="revisions.js?v=0.4.3"></script>
+    <script src="outcomes.js?v=0.4.3"></script>
+    <script src="taskpane.js?v=0.4.3"></script>
 </body>
 </html>

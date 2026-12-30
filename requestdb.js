@@ -893,6 +893,10 @@ async function pcResumeProjectCRequestSave(){
   if(pending.length!==1)throw Error("Multiple uncommitted journals found; manual review required.");
   const j=pending[0];let plan;
   try{plan=JSON.parse(j.PayloadJSON);}catch(_){throw Error("Uncommitted journal is unreadable. Do not create a new request.");}
+  if(plan?.v===3){
+   if(typeof pcOutcomeExecutePlan!=="function")throw Error("Commercial outcome module is not loaded. Do not retry until it is available.");
+   await pcOutcomeExecutePlan(context,plan);return {outcome:plan};
+  }
   if(plan?.v===2){
    if(typeof pcRevisionExecutePlan!=="function")throw Error("Offer revision module is not loaded. Do not retry until it is available.");
    await pcRevisionExecutePlan(context,plan);return {revision:plan,markerUpdated:false};
@@ -935,6 +939,7 @@ async function pcFindProjectCSavedRequest(id){
 }
 function pcDbDateText(n){return pcValidStayDate(n)?new Date(Date.UTC(1899,11,30)+n*86400000).toISOString().slice(0,10):"(unknown)";}
 function pcFormatRequestSave(result) {
+ if(result.outcome&&typeof pcFormatOutcomeSave==="function")return pcFormatOutcomeSave(result);
  if(result.revision&&typeof pcFormatOfferRevisionSave==="function")return pcFormatOfferRevisionSave(result);
  const p=result.plan,a=p.assessment||{};
  return "REQUEST SAVED AND VERIFIED\n\nRequest ID: "+p.request.RequestID+"\nArrangement: A01\nScenarios: "+p.scenarios.length+
@@ -943,18 +948,18 @@ function pcFormatRequestSave(result) {
   "\nNo legacy calendar rows modified. This is a new pending request, not a confirmed commitment.";
 }
 function pcFormatSavedRequest(data){
- const r=data.request,lines=["SAVED REQUEST — "+r.RequestID,"",...(data.revisionNumber?["Offer revision: R"+String(data.revisionNumber).padStart(2,"0")]:[]),"Status: "+r.StatusCode,
+ const r=data.request,lines=["SAVED REQUEST — "+r.RequestID,"",...(data.revisionNumber?["Offer revision: R"+String(data.revisionNumber).padStart(2,"0")]:[]),"Status: "+r.StatusCode,...(pcValidStayDate(r.ConfirmationDate)?["First confirmation: "+pcDbDateText(r.ConfirmationDate)]:[]),...(pcValidStayDate(r.LostDate)?["Lost date: "+pcDbDateText(r.LostDate)]:[]),...(pcValidStayDate(r.CancellationDate)?["Cancellation date: "+pcDbDateText(r.CancellationDate)]:[]),...(r.LostReasonCode?["Lost reason: "+r.LostReasonCode]:[]),
   "Salesperson: "+r.SalespersonCode,"Client: "+(r.ClientName||"(not supplied)"),"Group: "+(r.GroupName||"(not supplied)"),
   "Request type: "+r.RequestTypeCode,"Request date: "+pcDbDateText(r.RequestDate),"Offer date: "+pcDbDateText(r.OfferDate),
   "Contact: "+(r.ContactName||"(not supplied)"),"Email: "+(r.ContactEmail||"(not supplied)"),
   "Phone: "+(r.ContactPhone||"(not supplied)"),"Country: "+(r.Country||"(not supplied)"),"Notes: "+(r.GeneralNotes||"(none)"),""];
  for(const a of data.arrangements){
-  lines.push(a.ArrangementReference+" — "+(a.GroupName||a.ArrangementType));
+  lines.push(a.ArrangementReference+" — "+(a.GroupName||a.ArrangementType)+" ["+a.StatusCode+"]");
   for(const s of data.scenarios.filter(s=>s.ArrangementKey===a.ArrangementKey)){
    lines.push("  "+s.ScenarioName+" ("+s.ScenarioState+")");
    for(const l of data.rooms.filter(l=>l.ScenarioKey===s.ScenarioKey&&l.ArrangementKey===a.ArrangementKey)){
     const value=v=>pcDbBlank(v)?"?":String(v);
-    lines.push("    "+l.RecordStage+" | "+value(l.RoomQuantity)+" × "+value(l.RoomCode)+" "+value(l.Occupancy)+" / "+value(l.RateBasis),
+    lines.push("    "+l.RecordStage+" ["+l.LineStatus+"] | "+value(l.RoomQuantity)+" × "+value(l.RoomCode)+" "+value(l.Occupancy)+" / "+value(l.RateBasis),
       "    "+pcDbDateText(l.ArrivalDate)+" to "+pcDbDateText(l.DepartureDate)+" | RO: "+value(l.QuotedRORate)+" EUR, BF: "+value(l.BreakfastRate)+" EUR, extra bed: "+value(l.ExtraBedRate)+" EUR",
       "    Adults/children: "+value(l.AdultsPerRoom)+"/"+value(l.ChildrenPerRoom)+", paying BF: "+value(l.BreakfastPayingGuestsPerRoom)+", complimentary rooms: "+value(l.ComplimentaryRooms));
    }

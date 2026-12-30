@@ -274,7 +274,7 @@ async function pcOpenProjectCChangeDraft(id){
   if(typeof pcRevisionSetMarker==="function"){
    await pcWorkspaceStep("Attach verified revision marker",async()=>{if(!pcDbIsUuid(data.revisionToken)||!Number.isSafeInteger(data.revisionNumber))throw Error("The saved revision reference is missing.");await pcRevisionSetMarker(context,sheet,data.revisionToken,data.revisionNumber);sheet.getRange("B4").values=[[PC_CHANGE_LABEL]];await context.sync();});
   }
-  return {id:data.request.RequestID,rooms:draft.rows.length,created,revisionNumber:data.revisionNumber||1};
+  return {id:data.request.RequestID,rooms:draft.rows.length,created,revisionNumber:data.revisionNumber||1,status:data.request.StatusCode,arrangementStatus:data.arrangements[0]?.StatusCode};
  });
 }
 async function pcWorkspaceReadCounters(context){

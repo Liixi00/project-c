@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.4.2
+   Version 0.4.3
    ========================================================= */
 
 const PC_APP_STATE = {
@@ -18,6 +18,7 @@ const PC_APP_STATE = {
     requestDatabaseAvailable: false,
     draftWorkspaceAvailable: false,
     revisionAvailable: false,
+    outcomeAvailable: false,
     busy: false
 };
 
@@ -79,6 +80,11 @@ Office.onReady((info) => {
         typeof pcShowProjectCIDCounters === "function" &&
         typeof pcUpdateProjectCIDCounter === "function";
     PC_APP_STATE.revisionAvailable=typeof pcSaveProjectCOfferRevision==="function" && typeof pcViewProjectCOfferHistory==="function" && typeof pcRevisionDraftContext==="function";
+    PC_APP_STATE.outcomeAvailable=typeof pcApplyProjectCOutcome==="function"&&typeof pcShowProjectCLostReasons==="function"&&typeof pcOutcomeExecutePlan==="function";
+    document.getElementById("applyOutcome").addEventListener("click",applyCommercialOutcome);
+    document.getElementById("showLostReasons").addEventListener("click",showLostReasons);
+    document.getElementById("confirmOutcome").addEventListener("change",updateButtonStates);
+    for(const id of ["lookupRequestID","outcomeAction","outcomeScenario","outcomeDate","outcomeReason","outcomeNotes"])document.getElementById(id).addEventListener("change",()=>{document.getElementById("confirmOutcome").checked=false;updateButtonStates();});
     document.getElementById("saveOfferRevision").addEventListener("click", saveOfferRevision);
     document.getElementById("viewOfferHistory").addEventListener("click", ()=>viewOfferHistory(false));
     document.getElementById("viewHistoricalOffer").addEventListener("click", ()=>viewOfferHistory(true));
@@ -174,7 +180,7 @@ Office.onReady((info) => {
 
         "Project C initialized.\n\n" +
 
-        "Development version 0.4.2\n\n" +
+        "Development version 0.4.3\n\n" +
 
         "Workspace navigation is available.\n" +
 
@@ -188,6 +194,7 @@ Office.onReady((info) => {
 
         "Draft workspace: " + (PC_APP_STATE.draftWorkspaceAvailable ? "ready" : "unavailable") + "\n" +
         "Offer revision module: " + (PC_APP_STATE.revisionAvailable ? "ready" : "unavailable") + "\n" +
+        "Commercial outcome module: " + (PC_APP_STATE.outcomeAvailable ? "ready" : "unavailable") + "\n" +
         "Accommodation monitoring: OFF",
 
         "success"
@@ -233,7 +240,12 @@ function updateButtonStates() {
     const replace=document.getElementById("confirmReplaceChange");
     if(discard) discard.disabled=!draftWritable;
     if(replace) replace.disabled=!draftWritable;
+    const outcomeReady=revisionReady&&PC_APP_STATE.outcomeAvailable;
+    const outcomeConsent=document.getElementById("confirmOutcome");
+    if(outcomeConsent)outcomeConsent.disabled=!outcomeReady||monitoringActive;
     const enabledButtons = {
+        showLostReasons: outcomeReady,
+        applyOutcome: outcomeReady&&!monitoringActive&&!!outcomeConsent?.checked,
         saveOfferRevision: revisionReady && !monitoringActive,
         viewOfferHistory: revisionReady,
         viewHistoricalOffer: revisionReady,
@@ -964,7 +976,7 @@ async function findSavedRequest() {
 }
 
 /* =========================================================
-   DRAFT WORKSPACE v0.4.2
+   DRAFT WORKSPACE v0.4.3
    ========================================================= */
 async function startNewRequestDraft(){
  const consent=document.getElementById("confirmDiscardOffer");
@@ -984,8 +996,9 @@ async function loadSavedChangeDraft(){
   const id=document.getElementById("lookupRequestID").value;
   const r=await pcOpenProjectCChangeDraft(id);
   const report="CHANGE INPUT DRAFT LOADED AND VERIFIED\n\nRequest ID: "+r.id+"\nLoaded revision: R"+String(r.revisionNumber).padStart(2,"0")+"\nAccommodation lines: "+r.rooms+"\nWorksheet: "+(r.created?"Created":"Refreshed")+"\n\nSaved database records and OFFER INPUT unchanged. Quoted prices and manual benefits retained. Calculated suggestions use current tariffs.";
-  try{await pcActivateProjectCChangeDraft();setStatus(report+"\n\nNavigation: CHANGE INPUT activated.\n\nPending offer revisions can be saved after stopping accommodation monitoring.","success");}
-  catch(navigationError){setStatus(report+"\n\nNavigation could not be verified. Select the CHANGE INPUT tab manually.\n"+navigationError.message+"\n\nPending offer revisions can be saved after stopping accommodation monitoring.","");}
+  const guidance=r.status==="PENDING"&&r.arrangementStatus==="PENDING"?"Pending offer revisions can be saved after stopping accommodation monitoring.":"Reload or reopen the saved arrangement before editing if it is confirmed or lost.";
+  try{await pcActivateProjectCChangeDraft();setStatus(report+"\n\nNavigation: CHANGE INPUT activated.\n\n"+guidance,"success");}
+  catch(navigationError){setStatus(report+"\n\nNavigation could not be verified. Select the CHANGE INPUT tab manually.\n"+navigationError.message+"\n\n"+guidance,"");}
  }catch(error){setStatus("CHANGE INPUT LOAD NOT COMPLETED\n\n"+error.message+"\n\nInspect the draft worksheet before retrying. No saved records were modified.","error");}
  finally{endOperation();}
 }
@@ -1014,4 +1027,19 @@ async function viewOfferHistory(historical){
  if(!PC_APP_STATE.revisionAvailable||!beginOperation("Reading verified offer history..."))return;
  try{const id=document.getElementById("lookupRequestID").value,revision=historical?document.getElementById("historicalRevision").value:"";if(historical&&!revision.trim())throw Error("Enter a historical revision reference such as R01.");setStatus(await pcViewProjectCOfferHistory(id,revision),"success");}
  catch(error){setStatus("OFFER HISTORY UNAVAILABLE\n\n"+error.message,"error");}finally{endOperation();}
+}
+
+async function showLostReasons(){
+ if(!PC_APP_STATE.outcomeAvailable||!beginOperation("Reading active lost reasons..."))return;
+ try{const reasons=await pcShowProjectCLostReasons();setStatus("ACTIVE LOST REASONS\n\n"+reasons.map(r=>r.code+" — "+r.name).join("\n"),"success");}
+ catch(error){setStatus("LOST REASONS UNAVAILABLE\n\n"+error.message,"error");}finally{endOperation();}
+}
+async function applyCommercialOutcome(){
+ const consent=document.getElementById("confirmOutcome");
+ if(!PC_APP_STATE.outcomeAvailable||!consent.checked||PC_ACCOMMODATION_STATE.eventRegistration||!beginOperation("Verifying saved request and preparing commercial outcome..."))return;
+ consent.checked=false;
+ try{
+  const args={id:document.getElementById("lookupRequestID").value,action:document.getElementById("outcomeAction").value,date:document.getElementById("outcomeDate").value,reason:document.getElementById("outcomeReason").value,notes:document.getElementById("outcomeNotes").value,scenario:document.getElementById("outcomeScenario").value};
+  const result=await pcApplyProjectCOutcome(args);setStatus(pcFormatOutcomeSave(result),"success");
+ }catch(error){setStatus("COMMERCIAL OUTCOME NOT COMPLETED\n\n"+error.message,"error");}finally{endOperation();}
 }

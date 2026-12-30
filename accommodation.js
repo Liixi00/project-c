@@ -307,6 +307,7 @@ async function startProjectCAccommodationEvents(workspace="OFFER INPUT") {
                     context
                 );
 
+            if(verified.changeDraft&&typeof pcOutcomeVerifyMonitoringAllowed==="function")await pcOutcomeVerifyMonitoringAllowed(context,verified);
             // Initialize all existing input rows before registering events.
             const body = verified.table.getDataBodyRange();
             body.load("address");
