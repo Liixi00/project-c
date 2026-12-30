@@ -11,7 +11,7 @@
     <header>
         <h1>PROJECT C</h1>
         <p>Groups &amp; Events Management</p>
-        <span>Development version 0.3.9</span>
+        <span>Development version 0.4.0</span>
     </header>
     <main>
         <h2>WORKSPACE</h2>
@@ -37,6 +37,14 @@
         <button id="resetPriceDefaults" disabled>Reset Selected Room Line Prices</button>
         <button id="validateAccommodation" disabled>Validate Accommodation</button>
         <hr>
+        <h2>REQUEST DATABASE</h2>
+        <button id="prepareRequestDatabase" disabled>Prepare Request Database</button>
+        <button id="saveNewRequest" disabled>Save New Pending Request</button>
+        <button id="resumeRequestSave" disabled>Resume Interrupted Save</button>
+        <label for="lookupRequestID" style="display:block;margin:10px 0 4px;">Request ID</label>
+        <input id="lookupRequestID" type="text" autocomplete="off" placeholder="CO097" style="width:100%;padding:10px 8px;margin-bottom:8px;border:1px solid #D5DDE5;border-radius:6px;color:#17324D;background:#fff;">
+        <button id="findSavedRequest" disabled>Find Saved Request</button>
+        <hr>
         <h2>SYSTEM ADMINISTRATION</h2>
         <button id="testConnection" disabled>Test Excel Connection</button>
         <button id="validateDatabase" disabled>Validate Database</button>
@@ -48,7 +56,8 @@
     <footer>Project C | Development Environment</footer>
     <script src="validation.js?v=0.2.1"></script>
     <script src="configuration.js?v=0.3.1"></script>
-    <script src="accommodation.js?v=0.3.9"></script>
-    <script src="taskpane.js?v=0.3.9"></script>
+    <script src="accommodation.js?v=0.4.0"></script>
+    <script src="requestdb.js?v=0.4.0"></script>
+    <script src="taskpane.js?v=0.4.0"></script>
 </body>
 </html>

@@ -2,7 +2,7 @@
 /* =========================================================
    PROJECT C
    Task Pane Controller
-   Version 0.3.9
+   Version 0.4.0
    ========================================================= */
 
 const PC_APP_STATE = {
@@ -15,6 +15,7 @@ const PC_APP_STATE = {
 
     accommodationAvailable: false,
 
+    requestDatabaseAvailable: false,
     busy: false
 };
 
@@ -63,6 +64,20 @@ Office.onReady((info) => {
         typeof validateProjectCAccommodation === "function" &&
         typeof pcFormatAccommodationValidation === "function";
 
+
+    PC_APP_STATE.requestDatabaseAvailable =
+        typeof pcPrepareProjectCRequestDB === "function" &&
+        typeof pcSaveProjectCNewRequest === "function" &&
+        typeof pcResumeProjectCRequestSave === "function" &&
+        typeof pcFindProjectCSavedRequest === "function";
+    document.getElementById("prepareRequestDatabase")
+        .addEventListener("click", prepareRequestDatabase);
+    document.getElementById("saveNewRequest")
+        .addEventListener("click", saveNewRequest);
+    document.getElementById("resumeRequestSave")
+        .addEventListener("click", resumeRequestSave);
+    document.getElementById("findSavedRequest")
+        .addEventListener("click", findSavedRequest);
 
     document.getElementById("testConnection")
         .addEventListener("click", testConnection);
@@ -139,7 +154,7 @@ Office.onReady((info) => {
 
         "Project C initialized.\n\n" +
 
-        "Development version 0.3.9\n\n" +
+        "Development version 0.4.0\n\n" +
 
         "Workspace navigation is available.\n" +
 
@@ -206,6 +221,10 @@ function updateButtonStates() {
             workspaceAvailable &&
             PC_APP_STATE.configurationAvailable,
 
+        prepareRequestDatabase: accommodationAvailable && PC_APP_STATE.requestDatabaseAvailable && !monitoringActive,
+        saveNewRequest: accommodationAvailable && PC_APP_STATE.requestDatabaseAvailable && !monitoringActive,
+        resumeRequestSave: accommodationAvailable && PC_APP_STATE.requestDatabaseAvailable && !monitoringActive,
+        findSavedRequest: accommodationAvailable && PC_APP_STATE.requestDatabaseAvailable,
         validateAccommodation: accommodationAvailable,
         addRoomLine: accommodationAvailable && monitoringActive,
         applyRoomDefaults: accommodationAvailable && monitoringActive,
@@ -860,4 +879,48 @@ async function runAccommodationValidation() {
         setStatus("ACCOMMODATION VALIDATION COULD NOT COMPLETE\n\n"+
             (error.message||String(error))+"\n\nNo workbook data was modified.","error");
     } finally { endOperation(); }
+}
+
+
+async function prepareRequestDatabase() {
+    if (PC_ACCOMMODATION_STATE.eventRegistration ||
+        !beginOperation("Preparing the request database...\n\nChecking the development workbook and existing database tables.")) return;
+    try {
+        const r=await pcPrepareProjectCRequestDB();
+        setStatus("REQUEST DATABASE READY\n\n"+
+            "Created sheets: "+(r.created.join(", ")||"Already prepared")+"\n"+
+            "Added relationship/tracking columns: "+r.extended.length+"\n"+
+            "Seeded ID counters: "+(r.seeded.join(", ")||"Already current")+"\n\n"+
+            "All nine request database tables verified. Old calendar records unchanged. New pending requests can now be saved.","success");
+    } catch(error) {
+        setStatus("DATABASE PREPARATION INTERRUPTED\n\n"+error.message+
+            "\n\nPreparation is additive. Inspect any reported issue; do not delete existing records.","error");
+    } finally {endOperation();}
+}
+async function saveNewRequest() {
+    if (PC_ACCOMMODATION_STATE.eventRegistration ||
+        !beginOperation("Saving new pending request...\n\nPreparing and verifying the recovery journal.")) return;
+    try {
+        const result=await pcSaveProjectCNewRequest();
+        setStatus(pcFormatRequestSave(result),"success");
+    } catch(error) {setStatus("REQUEST SAVE NOT COMPLETED\n\n"+error.message,"error");}
+    finally {endOperation();}
+}
+async function resumeRequestSave() {
+    if (PC_ACCOMMODATION_STATE.eventRegistration ||
+        !beginOperation("Checking for an interrupted request save...")) return;
+    try {
+        const result=await pcResumeProjectCRequestSave();
+        setStatus(result?pcFormatRequestSave(result):"No interrupted request save found.","success");
+    } catch(error) {setStatus("RECOVERY INTERRUPTED\n\n"+error.message,"error");}
+    finally {endOperation();}
+}
+async function findSavedRequest() {
+    if (!beginOperation("Looking up saved request...")) return;
+    try {
+        const id=document.getElementById("lookupRequestID").value;
+        const result=await pcFindProjectCSavedRequest(id);
+        setStatus(pcFormatSavedRequest(result),"success");
+    } catch(error) {setStatus("REQUEST LOOKUP\n\n"+error.message,"error");}
+    finally {endOperation();}
 }
